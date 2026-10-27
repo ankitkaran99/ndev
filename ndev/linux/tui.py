@@ -12,7 +12,7 @@ import subprocess
 import threading
 import webbrowser
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from rich.text import Text
 from textual import on, work
@@ -265,6 +265,12 @@ class SudoPasswordModal(ModalScreen[Optional[str]]):
                 yield Button("Authenticate", variant="primary", id="btn-auth-confirm")
                 yield Button("Cancel", variant="default", id="btn-auth-cancel")
 
+    def on_mount(self) -> None:
+        try:
+            self.query_one("#input-sudo-pass", Input).focus()
+        except Exception:
+            pass
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self.query_one("#btn-auth-confirm", Button).press()
 
@@ -326,6 +332,12 @@ class CreateVhostModal(ModalScreen[Optional[dict]]):
             with Horizontal(id="modal-buttons"):
                 yield Button("Create VHost", variant="success", id="btn-modal-create")
                 yield Button("Cancel", variant="default", id="btn-modal-cancel")
+
+    def on_mount(self) -> None:
+        try:
+            self.query_one("#input-vhost-domain", Input).focus()
+        except Exception:
+            pass
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self.query_one("#btn-modal-create", Button).press()
@@ -516,12 +528,35 @@ class NdevDashboard(App):
 
     def _needs_sudo(self) -> bool:
         """Check if elevated privileges are needed and require a password prompt."""
+        if os.geteuid() == 0:
+            return False
         from ndev.linux.runtime.nginx_helper import check_sudo_needs_password, validate_sudo_password
         if not check_sudo_needs_password():
             return False
         if self._sudo_password and validate_sudo_password(self._sudo_password):
             return False
         return True
+
+    def ensure_sudo(self, action_name: str, callback: Callable[[Optional[str]], None]) -> None:
+        """
+        Ensure sudo access is ready before executing a privileged action.
+        If sudo requires password and we don't have a valid cached password,
+        present SudoPasswordModal. Once authenticated, cache password and invoke callback(password).
+        If cancelled, notify user and abort action.
+        If sudo does not require a password, invoke callback(self._sudo_password) immediately.
+        """
+        if not self._needs_sudo():
+            callback(self._sudo_password)
+            return
+
+        def _on_pwd(pwd: Optional[str]) -> None:
+            if pwd:
+                self._sudo_password = pwd
+                callback(pwd)
+            else:
+                self.notify("Administrator authentication cancelled.", severity="warning")
+
+        self.push_screen(SudoPasswordModal(action_name), _on_pwd)
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -938,19 +973,29 @@ class NdevDashboard(App):
 
     # ── ACTION WORKERS ────────────────────────────────────────────────────────
 
-    @work(exclusive=True)
-    async def action_start_all(self) -> None:
+    def action_start_all(self) -> None:
         """Start all services and FastCGI pools."""
+        self.ensure_sudo("Starting all services", self._start_all_worker)
+
+    @work(exclusive=True)
+    async def _start_all_worker(self, password: Optional[str] = None) -> None:
         self.log_message("[bold blue]Starting all services...[/bold blue]")
         self.notify("Starting all web services...", severity="information")
 
         def _do() -> None:
+            from ndev.linux.runtime.nginx_helper import run_privileged_command
             # 1. Nginx
             if shutil.which("systemctl"):
-                subprocess.run(["sudo", "systemctl", "start", "nginx"])
+                try:
+                    run_privileged_command(["systemctl", "start", "nginx"], password=password, check=False)
+                except Exception as e:
+                    self.log_message(f"[yellow]Nginx start notice: {e}[/yellow]")
             # 2. MariaDB
             if shutil.which("systemctl"):
-                subprocess.run(["sudo", "systemctl", "start", "mariadb"])
+                try:
+                    run_privileged_command(["systemctl", "start", "mariadb"], password=password, check=False)
+                except Exception as e:
+                    self.log_message(f"[yellow]MariaDB start notice: {e}[/yellow]")
             # 3. phpMyAdmin
             try:
                 start_pma()
@@ -980,16 +1025,26 @@ class NdevDashboard(App):
         self.notify("All services started.", severity="information")
         self._refresh_all_data(full_rebuild=False)
 
-    @work(exclusive=True)
-    async def action_stop_all(self) -> None:
+    def action_stop_all(self) -> None:
         """Stop all running services and FastCGI pools."""
+        self.ensure_sudo("Stopping all services", self._stop_all_worker)
+
+    @work(exclusive=True)
+    async def _stop_all_worker(self, password: Optional[str] = None) -> None:
         self.log_message("[bold blue]Stopping all services...[/bold blue]")
         self.notify("Stopping all web services...", severity="information")
 
         def _do() -> None:
+            from ndev.linux.runtime.nginx_helper import run_privileged_command
             if shutil.which("systemctl"):
-                subprocess.run(["sudo", "systemctl", "stop", "nginx"])
-                subprocess.run(["sudo", "systemctl", "stop", "mariadb"])
+                try:
+                    run_privileged_command(["systemctl", "stop", "nginx"], password=password, check=False)
+                except Exception:
+                    pass
+                try:
+                    run_privileged_command(["systemctl", "stop", "mariadb"], password=password, check=False)
+                except Exception:
+                    pass
             stop_pma()
             try:
                 from ndev.common.modules import get_module_manager
@@ -1007,16 +1062,26 @@ class NdevDashboard(App):
         self.notify("All services stopped.", severity="information")
         self._refresh_all_data(full_rebuild=False)
 
-    @work(exclusive=True)
-    async def action_restart_all(self) -> None:
+    def action_restart_all(self) -> None:
         """Restart all services."""
+        self.ensure_sudo("Restarting all services", self._restart_all_worker)
+
+    @work(exclusive=True)
+    async def _restart_all_worker(self, password: Optional[str] = None) -> None:
         self.log_message("[bold blue]Restarting all services...[/bold blue]")
         self.notify("Restarting all web services...", severity="information")
 
         def _do() -> None:
+            from ndev.linux.runtime.nginx_helper import run_privileged_command
             if shutil.which("systemctl"):
-                subprocess.run(["sudo", "systemctl", "restart", "nginx"])
-                subprocess.run(["sudo", "systemctl", "restart", "mariadb"])
+                try:
+                    run_privileged_command(["systemctl", "restart", "nginx"], password=password, check=False)
+                except Exception:
+                    pass
+                try:
+                    run_privileged_command(["systemctl", "restart", "mariadb"], password=password, check=False)
+                except Exception:
+                    pass
             restart_pma()
             try:
                 from ndev.common.modules import get_module_manager
@@ -1034,29 +1099,25 @@ class NdevDashboard(App):
         self.notify("All services restarted.", severity="information")
         self._refresh_all_data(full_rebuild=False)
 
-    @work(exclusive=True)
-    async def action_reload_nginx(self) -> None:
+    def action_reload_nginx(self) -> None:
         """Reload Nginx configuration."""
+        self.ensure_sudo("Reloading Nginx", self._reload_nginx_worker)
+
+    @work(exclusive=True)
+    async def _reload_nginx_worker(self, password: Optional[str] = None) -> None:
         self.log_message("[bold blue]Reloading Nginx configuration...[/bold blue]")
 
-        def _do_reload(pwd: Optional[str] = None) -> None:
+        def _do_reload() -> bool:
             from ndev.linux.runtime.nginx_helper import reload_nginx
-            ok = reload_nginx(password=pwd or self._sudo_password)
-            if ok:
-                self.log_message("[bold green]✓ Nginx configuration reloaded successfully.[/bold green]")
-                self.notify("Nginx reloaded.", severity="information")
-            else:
-                self.log_message("[bold red]✗ Failed to reload Nginx.[/bold red]")
-                self.notify("Nginx reload failed.", severity="error")
+            return reload_nginx(password=password)
 
-        if self._needs_sudo():
-            def _on_pwd(pwd: Optional[str]) -> None:
-                if pwd:
-                    self._sudo_password = pwd
-                    asyncio.create_task(asyncio.to_thread(_do_reload, pwd))
-            self.push_screen(SudoPasswordModal("Reloading Nginx"), _on_pwd)
+        ok = await asyncio.to_thread(_do_reload)
+        if ok:
+            self.log_message("[bold green]✓ Nginx configuration reloaded successfully.[/bold green]")
+            self.notify("Nginx reloaded.", severity="information")
         else:
-            await asyncio.to_thread(_do_reload, self._sudo_password)
+            self.log_message("[bold red]✗ Failed to reload Nginx.[/bold red]")
+            self.notify("Nginx reload failed.", severity="error")
 
     @work(exclusive=True)
     async def action_check_upgrades(self) -> None:
@@ -1187,7 +1248,14 @@ class NdevDashboard(App):
                 pwd = res.get("password") or self._sudo_password
                 if pwd:
                     self._sudo_password = pwd
-                self._create_vhost_worker(res["domain"], res["root"], res["php"], res["ssl"], password=pwd)
+                domain = res["domain"]
+                root = res["root"]
+                php_ver = res["php"]
+                ssl = res["ssl"]
+                self.ensure_sudo(
+                    f"Creating virtual host '{domain}'",
+                    lambda valid_pwd: self._create_vhost_worker(domain, root, php_ver, ssl, password=valid_pwd)
+                )
 
         self.push_screen(CreateVhostModal(installed, curr, needs_sudo=self._needs_sudo()), _on_modal_result)
 
@@ -1205,6 +1273,7 @@ class NdevDashboard(App):
                 ensure_nginx_sites_enabled_included,
                 install_nginx_ssl_cert,
                 ensure_docroot_accessible,
+                ensure_selinux_httpd_permissions,
                 write_privileged_file,
                 symlink_privileged,
                 add_to_hosts_privileged,
@@ -1233,6 +1302,7 @@ class NdevDashboard(App):
                     logger.warning(f"Could not install SSL certificate into /etc/nginx/ssl: {e}")
 
             ensure_docroot_accessible(Path(root))
+            ensure_selinux_httpd_permissions(password=password)
 
             mm = php_ver.replace(".", "")[:2] if "." in php_ver else php_ver
             selected_sock = NDEV_DIR / "run" / f"php{mm}.sock"
@@ -1280,20 +1350,12 @@ class NdevDashboard(App):
         row_key = vhost_table.coordinate_to_cell_key((vhost_table.cursor_row, 0)).row_key
         domain = str(row_key.value)
 
-        def _do_delete(pwd: Optional[str] = None) -> None:
-            if pwd:
-                self._sudo_password = pwd
-            self._delete_vhost_worker(domain, password=pwd or self._sudo_password)
-
         def _on_confirm(confirmed: bool) -> None:
             if confirmed:
-                if self._needs_sudo():
-                    self.push_screen(
-                        SudoPasswordModal(f"Deleting virtual host '{domain}'"),
-                        lambda pwd: _do_delete(pwd) if pwd else None
-                    )
-                else:
-                    _do_delete(self._sudo_password)
+                self.ensure_sudo(
+                    f"Deleting virtual host '{domain}'",
+                    lambda pwd: self._delete_vhost_worker(domain, password=pwd)
+                )
 
         msg = f"Are you sure you want to delete virtual host '{domain}'?\n\nThis will remove its Nginx configuration, SSL certificates, and hosts entry."
         self.push_screen(ConfirmActionModal("Delete Virtual Host", msg, confirm_label="Delete VHost", variant="error"), _on_confirm)
@@ -1313,8 +1375,6 @@ class NdevDashboard(App):
             self.notify(f"Virtual host {domain} deleted.", severity="information")
             self._refresh_all_data(full_rebuild=True)
         except Exception as e:
-            self.log_message(f"[bold red]✗ Failed to delete virtual host {domain}: {e}[/bold red]")
-            self.notify(f"Delete failed: {e}", severity="error")
             self.log_message(f"[bold red]✗ Failed to delete virtual host {domain}: {e}[/bold red]")
             self.notify(f"Delete failed: {e}", severity="error")
 
@@ -1385,7 +1445,7 @@ class NdevDashboard(App):
             self.notify(f"Uninstall failed: {e}", severity="error")
 
     def _handle_selected_service_install(self) -> None:
-        """Install or setup the selected service (PMA, Mailpit, Nginx, MariaDB)."""
+        """Install or setup the selected service (PMA, Mailpit, Nginx, MariaDB, Redis)."""
         svc_table = self.query_one("#table-services", DataTable)
         if svc_table.cursor_row is not None and svc_table.row_count > 0:
             row_key = svc_table.coordinate_to_cell_key((svc_table.cursor_row, 0)).row_key
@@ -1396,34 +1456,41 @@ class NdevDashboard(App):
             self.notify("Please select a service row from the table.", severity="warning")
             return
 
-        self._install_service_worker(key)
+        if key in ["nginx", "mariadb", "redis"]:
+            self.ensure_sudo(
+                f"Install {key}",
+                lambda pwd: self._install_service_worker(key, password=pwd)
+            )
+        else:
+            self._install_service_worker(key)
 
     @work(exclusive=True)
-    async def _install_service_worker(self, key: str) -> None:
+    async def _install_service_worker(self, key: str, password: Optional[str] = None) -> None:
         self.query_one(TabbedContent).active = "tab-logs"
         self.log_message(f"[bold blue]Installing/setting up component '{key}'...[/bold blue]")
         self.notify(f"Installing {key}...", severity="information")
 
         def _do() -> None:
+            from ndev.linux.runtime.nginx_helper import run_privileged_command
             if key == "pma":
                 setup_pma()
             elif key == "mailpit":
                 setup_mailpit()
             elif key == "redis":
                 if shutil.which("zypper"):
-                    subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y", "redis"], check=True)
+                    run_privileged_command(["zypper", "--non-interactive", "install", "-y", "redis"], password=password, timeout=300)
                 elif shutil.which("apt") or shutil.which("apt-get"):
-                    subprocess.run(["sudo", "apt-get", "install", "-y", "redis-server"], check=True)
+                    run_privileged_command(["apt-get", "install", "-y", "redis-server"], password=password, timeout=300)
             elif key == "nginx":
                 if shutil.which("zypper"):
-                    subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y", "nginx"], check=True)
+                    run_privileged_command(["zypper", "--non-interactive", "install", "-y", "nginx"], password=password, timeout=300)
                 elif shutil.which("apt") or shutil.which("apt-get"):
-                    subprocess.run(["sudo", "apt-get", "install", "-y", "nginx"], check=True)
+                    run_privileged_command(["apt-get", "install", "-y", "nginx"], password=password, timeout=300)
             elif key == "mariadb":
                 if shutil.which("zypper"):
-                    subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y", "mariadb", "mariadb-client"], check=True)
+                    run_privileged_command(["zypper", "--non-interactive", "install", "-y", "mariadb", "mariadb-client"], password=password, timeout=300)
                 elif shutil.which("apt") or shutil.which("apt-get"):
-                    subprocess.run(["sudo", "apt-get", "install", "-y", "mariadb-server"], check=True)
+                    run_privileged_command(["apt-get", "install", "-y", "mariadb-server"], password=password, timeout=300)
 
             elif key.startswith("mod:"):
                 mod_name = key.split(":", 1)[1]
@@ -1522,8 +1589,7 @@ class NdevDashboard(App):
             if row_key:
                 self._switch_php_version(row_key)
 
-    @work(exclusive=True)
-    async def _handle_selected_service_action(self, action: str) -> None:
+    def _handle_selected_service_action(self, action: str) -> None:
         """Contextually start, stop, or restart the service highlighted in the table."""
         svc_table = self.query_one("#table-services", DataTable)
         if svc_table.cursor_row is not None and svc_table.row_count > 0:
@@ -1535,20 +1601,35 @@ class NdevDashboard(App):
             self.notify("Please select a service row from the table.", severity="warning")
             return
 
+        if key in ["nginx", "mariadb"]:
+            self.ensure_sudo(
+                f"{action.capitalize()} {key}",
+                lambda pwd: self._service_action_worker(key, action, password=pwd)
+            )
+        else:
+            self._service_action_worker(key, action)
+
+    @work(exclusive=True)
+    async def _service_action_worker(self, key: str, action: str, password: Optional[str] = None) -> None:
         self.log_message(f"[bold blue]Executing '{action}' on {key}...[/bold blue]")
 
         def _do() -> None:
+            from ndev.linux.runtime.nginx_helper import run_privileged_command
             if key == "nginx":
                 if shutil.which("systemctl"):
-                    subprocess.run(["sudo", "systemctl", action, "nginx"], check=True)
+                    run_privileged_command(["systemctl", action, "nginx"], password=password)
                 else:
-                    subprocess.run(["sudo", "service", "nginx", action], check=True)
+                    run_privileged_command(["service", "nginx", action], password=password)
 
             elif key == "mariadb":
+                svc_name = "mariadb"
                 if shutil.which("systemctl"):
-                    subprocess.run(["sudo", "systemctl", action, "mariadb"], check=True)
+                    chk = subprocess.run(["systemctl", "status", "mariadb"], capture_output=True)
+                    if chk.returncode == 4:
+                        svc_name = "mysql"
+                    run_privileged_command(["systemctl", action, svc_name], password=password)
                 else:
-                    subprocess.run(["sudo", "service", "mariadb", action], check=True)
+                    run_privileged_command(["service", svc_name, action], password=password)
 
             elif key == "pma":
                 if action == "start":

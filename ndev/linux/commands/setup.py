@@ -71,6 +71,12 @@ def setup_cmd():
             except Exception:
                 pass
 
+            try:
+                from ndev.linux.runtime.nginx_helper import ensure_selinux_httpd_permissions
+                ensure_selinux_httpd_permissions()
+            except Exception:
+                pass
+
             console.print("[bold green]MariaDB, Nginx, and Bubblewrap installed and configured successfully![/bold green]\n")
         else:
             # 1. Update Package Lists

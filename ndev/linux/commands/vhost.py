@@ -321,6 +321,7 @@ def vhost_cmd(
         ensure_nginx_sites_enabled_included,
         install_nginx_ssl_cert,
         ensure_docroot_accessible,
+        ensure_selinux_httpd_permissions,
         add_to_hosts_privileged,
         reload_nginx,
     )
@@ -350,6 +351,7 @@ def vhost_cmd(
             logger.warning(f"Could not install SSL certificate to /etc/nginx/ssl: {e}")
 
     ensure_docroot_accessible(root_path)
+    ensure_selinux_httpd_permissions()
 
     conf_file = vhost_dir / f"{domain}.conf"
     config_template = generate_vhost_config(

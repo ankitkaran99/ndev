@@ -74,6 +74,22 @@ def doctor_cmd():
     else:
         table.add_row("mkcert Local SSL", "[yellow]NOT INSTALLED[/yellow]", "Optional for SSL. Run 'ndev upgrade mkcert' to install.")
 
+    try:
+        from ndev.linux.runtime.nginx_helper import is_selinux_enforcing, is_selinux_httpd_permissive
+        if is_selinux_enforcing():
+            if is_selinux_httpd_permissive():
+                table.add_row("SELinux Web Server Access", "[green]OK[/green]", "Enforcing mode, httpd_t is permissive")
+            else:
+                table.add_row(
+                    "SELinux Web Server Access",
+                    "[yellow]RESTRICTED[/yellow]",
+                    "Enforcing. Nginx cannot access ~/Sites or FastCGI sockets. Run: sudo /usr/sbin/semanage permissive -a httpd_t"
+                )
+        else:
+            table.add_row("SELinux Web Server Access", "[green]OK[/green]", "SELinux is permissive or disabled")
+    except Exception:
+        pass
+
     if NDEV_DIR.exists():
         table.add_row("Layout Directory (~/.ndev)", "[green]OK[/green]", f"Exists at {NDEV_DIR}")
     else:

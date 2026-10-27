@@ -4,6 +4,7 @@ Includes tests for distro detection, caching, Nginx vhost management, service di
 log resolution, and process permission handling.
 """
 import os
+import subprocess
 import unittest
 from unittest.mock import patch, MagicMock
 from pathlib import Path
@@ -331,6 +332,52 @@ class TestNginxHelper(unittest.TestCase):
                 self.assertTrue(removed)
                 self.assertFalse(conf_file.exists())
 
+    def test_run_privileged_command(self):
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(args=["systemctl", "status"], returncode=0)
+            with patch("os.geteuid", return_value=1000):
+                with patch("ndev.linux.runtime.nginx_helper.validate_sudo_password") as mock_val:
+                    nginx_helper.run_privileged_command(["systemctl", "status", "nginx"], password="secret")
+                    mock_val.assert_called_once_with("secret")
+                    mock_run.assert_called_once()
+                    self.assertEqual(mock_run.call_args[0][0], ["sudo", "-n", "systemctl", "status", "nginx"])
+
+    def test_is_selinux_enforcing_and_permissive(self):
+        with patch.object(Path, "exists", return_value=True):
+            with patch.object(Path, "read_text", return_value="1\n"):
+                self.assertTrue(nginx_helper.is_selinux_enforcing())
+
+        with patch("ndev.linux.runtime.nginx_helper.is_selinux_enforcing", return_value=True):
+            with patch("shutil.which", return_value="/usr/bin/seinfo"):
+                with patch("subprocess.run") as mock_run:
+                    mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="Permissive Types: 2\n   httpd_t\n   xrdp_t\n")
+                    self.assertTrue(nginx_helper.is_selinux_httpd_permissive())
+
+                    mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="Permissive Types: 1\n   xrdp_t\n")
+                    self.assertFalse(nginx_helper.is_selinux_httpd_permissive())
+
+    def test_ensure_selinux_httpd_permissions(self):
+        with patch("ndev.linux.runtime.nginx_helper.is_selinux_enforcing", return_value=True):
+            with patch("ndev.linux.runtime.nginx_helper.is_selinux_httpd_permissive", side_effect=[False, True]):
+                with patch("ndev.linux.runtime.nginx_helper.run_privileged_command") as mock_priv:
+                    res = nginx_helper.ensure_selinux_httpd_permissions(password="pwd")
+                    self.assertTrue(res)
+                    mock_priv.assert_called()
+
+    def test_ensure_docroot_accessible_ancestors(self):
+        home_dir = self.test_dir / "userhome"
+        sub_dir = home_dir / "opt" / "Sites" / "app" / "public"
+        sub_dir.mkdir(parents=True)
+        # Remove other execute
+        os.chmod(home_dir, 0o700)
+        os.chmod(home_dir / "opt", 0o700)
+
+        with patch("pathlib.Path.home", return_value=home_dir):
+            with patch.dict(os.environ, {}, clear=True):
+                nginx_helper.ensure_docroot_accessible(sub_dir)
+                self.assertTrue(bool(home_dir.stat().st_mode & 0o001))
+                self.assertTrue(bool((home_dir / "opt").stat().st_mode & 0o001))
+
 
 class TestSocketsAndProcess(unittest.TestCase):
     def test_get_major_minor_safe(self):
@@ -500,6 +547,36 @@ class TestTuiSelectEventHandling(unittest.TestCase):
                 mock_link.exists.return_value = True
                 app.on_select_changed(mock_event_valid)
                 app._switch_php_version.assert_called_once_with("8.4.27")
+
+
+class TestTuiEnsureSudo(unittest.TestCase):
+    def test_ensure_sudo_when_not_needed(self):
+        from ndev.linux.tui import NdevDashboard
+        app = NdevDashboard()
+        app._needs_sudo = MagicMock(return_value=False)
+        app._sudo_password = "cached_password"
+
+        callback = MagicMock()
+        app.ensure_sudo("Test Action", callback)
+        callback.assert_called_once_with("cached_password")
+
+    def test_ensure_sudo_prompts_modal_when_needed(self):
+        from ndev.linux.tui import NdevDashboard
+        app = NdevDashboard()
+        app._needs_sudo = MagicMock(return_value=True)
+        app.push_screen = MagicMock()
+
+        callback = MagicMock()
+        app.ensure_sudo("Privileged Action", callback)
+
+        app.push_screen.assert_called_once()
+        modal, on_dismiss = app.push_screen.call_args[0]
+        self.assertEqual(modal.action_name, "Privileged Action")
+
+        # Simulate user providing password
+        on_dismiss("new_password")
+        self.assertEqual(app._sudo_password, "new_password")
+        callback.assert_called_once_with("new_password")
 
 
 if __name__ == "__main__":

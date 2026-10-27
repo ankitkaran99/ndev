@@ -66,6 +66,96 @@ def check_sudo_needs_password() -> bool:
         return True
 
 
+def run_privileged_command(
+    cmd: list[str],
+    password: Optional[str] = None,
+    check: bool = True,
+    timeout: int = 60,
+    capture_output: bool = True
+) -> subprocess.CompletedProcess:
+    """
+    Run a command with elevated privileges using sudo -n if non-root.
+    Validates sudo password first if provided to refresh the sudo credential timestamp.
+    """
+    full_cmd = list(cmd)
+    if os.geteuid() != 0:
+        if password:
+            validate_sudo_password(password)
+        full_cmd = ["sudo", "-n"] + full_cmd
+    return subprocess.run(
+        full_cmd,
+        check=check,
+        timeout=timeout,
+        capture_output=capture_output,
+        text=True
+    )
+
+
+def is_selinux_enforcing() -> bool:
+    """Check if SELinux is present and in Enforcing mode."""
+    enforce_file = Path("/sys/fs/selinux/enforce")
+    if enforce_file.exists():
+        try:
+            return enforce_file.read_text().strip() == "1"
+        except Exception:
+            pass
+    getenforce = shutil.which("getenforce") or "/usr/sbin/getenforce"
+    if Path(getenforce).exists():
+        try:
+            res = subprocess.run([getenforce], capture_output=True, text=True, timeout=2)
+            return res.stdout.strip().lower() == "enforcing"
+        except Exception:
+            pass
+    return False
+
+
+def is_selinux_httpd_permissive() -> bool:
+    """Check if httpd_t is in SELinux permissive types."""
+    if not is_selinux_enforcing():
+        return True
+    seinfo = shutil.which("seinfo") or "/usr/bin/seinfo"
+    if Path(seinfo).exists():
+        try:
+            res = subprocess.run([seinfo, "--permissive"], capture_output=True, text=True, timeout=3)
+            return "httpd_t" in res.stdout
+        except Exception:
+            pass
+    return False
+
+
+def ensure_selinux_httpd_permissions(password: Optional[str] = None) -> bool:
+    """
+    Ensure SELinux allows Nginx (httpd_t) to access user document roots and FastCGI sockets.
+    If SELinux is enforcing and httpd_t is not permissive, add httpd_t to permissive types
+    via semanage and enable relevant SELinux booleans.
+    """
+    if not is_selinux_enforcing() or is_selinux_httpd_permissive():
+        return True
+
+    success = False
+    semanage = shutil.which("semanage") or "/usr/sbin/semanage"
+    if Path(semanage).exists():
+        try:
+            run_privileged_command([semanage, "permissive", "-a", "httpd_t"], password=password, check=False)
+            success = is_selinux_httpd_permissive()
+        except Exception as e:
+            logger.warning(f"Failed to set httpd_t permissive via semanage: {e}")
+
+    # Also enable booleans as supplementary fallback
+    setsebool = shutil.which("setsebool") or "/usr/sbin/setsebool"
+    if Path(setsebool).exists():
+        try:
+            run_privileged_command(
+                [setsebool, "-P", "httpd_read_user_content=1", "httpd_enable_homedirs=1", "httpd_can_network_connect=1"],
+                password=password,
+                check=False
+            )
+        except Exception:
+            pass
+
+    return success or is_selinux_httpd_permissive()
+
+
 def write_privileged_file(target: Path, content: str, password: Optional[str] = None) -> None:
     """
     Write content to a file, using sudo tee if current process lacks permissions.
@@ -527,10 +617,24 @@ def ensure_docroot_accessible(root_path: Path) -> None:
     try:
         resolved_root = root_path.resolve()
         resolved_home = home.resolve()
-        if resolved_root == resolved_home or resolved_root.is_relative_to(resolved_home):
-            st = home.stat()
-            if not (st.st_mode & 0o001):
-                os.chmod(str(home), st.st_mode | 0o001)
+
+        # Traverse every directory from root_path up to home and ensure +x (0o001)
+        curr = resolved_root
+        while curr != curr.parent:
+            try:
+                st = curr.stat()
+                if not (st.st_mode & 0o001):
+                    os.chmod(str(curr), st.st_mode | 0o001)
+            except Exception:
+                pass
+            if curr == resolved_home:
+                break
+            curr = curr.parent
+
+        # Also ensure home directory itself has +x
+        st = resolved_home.stat()
+        if not (st.st_mode & 0o001):
+            os.chmod(str(resolved_home), st.st_mode | 0o001)
     except Exception:
         pass
 
