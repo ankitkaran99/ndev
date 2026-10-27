@@ -573,6 +573,20 @@ class TestDatabaseCommands(unittest.TestCase):
                 self.assertIn("sudo", mock_run.call_args[0][0])
                 self.assertIn("set-root-password", mock_run.call_args[0][0])
 
+    def test_import_db_cmd(self):
+        import tempfile
+        from ndev.linux.commands.db import import_db_cmd
+        with tempfile.NamedTemporaryFile(suffix=".sql") as tf:
+            tf.write(b"SELECT 1;\n")
+            tf.flush()
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+                import_db_cmd(target=tf.name, database="testdb", user="root", password="root")
+                # Ensure subprocess.run was invoked with mysql/mariadb and the target database
+                cmd_args = mock_run.call_args[0][0]
+                self.assertIn("testdb", cmd_args)
+                self.assertIn("--password=root", cmd_args)
+
 
 class TestTuiEnsureSudo(unittest.TestCase):
     def test_ensure_sudo_when_not_needed(self):
