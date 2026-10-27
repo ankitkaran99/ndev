@@ -73,7 +73,7 @@ def setup_mailpit():
 
     try:
         # Fetch release metadata
-        with httpx.Client(timeout=30.0) as client:
+        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
             resp = client.get(RELEASES_API_URL, headers={"User-Agent": "ndev/0.1.0"})
             if resp.status_code != 200:
                 raise RuntimeError(f"Failed to fetch Mailpit releases. HTTP {resp.status_code}")
@@ -164,6 +164,7 @@ def start_mailpit(smtp_port: int = DEFAULT_SMTP_PORT, web_port: int = DEFAULT_WE
         stderr=log_fd,
         start_new_session=True,
     )
+    log_fd.close()
 
     time.sleep(0.5)
     if proc.poll() is not None:

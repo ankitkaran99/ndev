@@ -117,33 +117,45 @@ def build_php(version: str, archive_path: Path, show_logs: bool = False) -> Path
     ] + flags
     
     env = os.environ.copy()
-    # Avoid pkg-config dependency checks for libraries inside the sandbox
-    env["CURL_CFLAGS"] = "-I/usr/local/include"
-    env["CURL_LIBS"] = "-L/usr/local/lib -L/usr/local/lib/x86_64-linux-gnu -lcurl"
-    
-    env["WEBP_CFLAGS"] = "-I/usr/local/include"
-    env["WEBP_LIBS"] = "-L/usr/local/lib -L/usr/local/lib/x86_64-linux-gnu -lwebp"
-    
-    env["JPEG_CFLAGS"] = "-I/usr/local/include"
-    env["JPEG_LIBS"] = "-L/usr/local/lib -L/usr/local/lib/x86_64-linux-gnu -ljpeg"
-    
-    env["PNG_CFLAGS"] = "-I/usr/local/include"
-    env["PNG_LIBS"] = "-L/usr/local/lib -L/usr/local/lib/x86_64-linux-gnu -lpng"
-    
-    env["FREETYPE2_CFLAGS"] = "-I/usr/local/include/freetype2 -I/usr/local/include"
-    env["FREETYPE2_LIBS"] = "-L/usr/local/lib -L/usr/local/lib/x86_64-linux-gnu -lfreetype"
-    
-    env["LIBSODIUM_CFLAGS"] = "-I/usr/local/include"
-    env["LIBSODIUM_LIBS"] = "-L/usr/local/lib -L/usr/local/lib/x86_64-linux-gnu -lsodium"
-    
-    env["LIBZIP_CFLAGS"] = "-I/usr/local/include"
-    env["LIBZIP_LIBS"] = "-L/usr/local/lib -L/usr/local/lib/x86_64-linux-gnu -lzip"
-    
-    env["ONIG_CFLAGS"] = "-I/usr/local/include"
-    env["ONIG_LIBS"] = "-L/usr/local/lib -L/usr/local/lib/x86_64-linux-gnu -lonig"
+    # Support both multiarch Debian (/usr/lib/x86_64-linux-gnu) and openSUSE (/usr/lib64, /usr/local/lib64)
+    inc_dirs = "-I/usr/local/include -I/usr/include"
+    lib_dirs = "-L/usr/local/lib64 -L/usr/local/lib -L/usr/lib64 -L/usr/local/lib/x86_64-linux-gnu -L/usr/lib/x86_64-linux-gnu -L/usr/lib"
 
-    env["ICU_CFLAGS"] = "-I/usr/local/include"
-    env["ICU_LIBS"] = "-L/usr/local/lib -L/usr/local/lib/x86_64-linux-gnu -licui18n -licuuc -licudata -licuio"
+    env["CURL_CFLAGS"] = inc_dirs
+    env["CURL_LIBS"] = f"{lib_dirs} -lcurl"
+    
+    env["WEBP_CFLAGS"] = inc_dirs
+    env["WEBP_LIBS"] = f"{lib_dirs} -lwebp"
+    
+    env["JPEG_CFLAGS"] = inc_dirs
+    env["JPEG_LIBS"] = f"{lib_dirs} -ljpeg"
+    
+    env["PNG_CFLAGS"] = inc_dirs
+    env["PNG_LIBS"] = f"{lib_dirs} -lpng"
+    
+    env["FREETYPE2_CFLAGS"] = f"-I/usr/local/include/freetype2 -I/usr/include/freetype2 {inc_dirs}"
+    env["FREETYPE2_LIBS"] = f"{lib_dirs} -lfreetype"
+    
+    env["LIBSODIUM_CFLAGS"] = inc_dirs
+    env["LIBSODIUM_LIBS"] = f"{lib_dirs} -lsodium"
+    
+    env["LIBZIP_CFLAGS"] = inc_dirs
+    env["LIBZIP_LIBS"] = f"{lib_dirs} -lzip"
+    
+    env["ONIG_CFLAGS"] = inc_dirs
+    env["ONIG_LIBS"] = f"{lib_dirs} -lonig"
+
+    env["ICU_CFLAGS"] = inc_dirs
+    env["ICU_LIBS"] = f"{lib_dirs} -licui18n -licuuc -licudata -licuio"
+
+    env["OPENSSL_CFLAGS"] = inc_dirs
+    env["OPENSSL_LIBS"] = f"{lib_dirs} -lssl -lcrypto"
+
+    env["SQLITE3_CFLAGS"] = inc_dirs
+    env["SQLITE3_LIBS"] = f"{lib_dirs} -lsqlite3"
+
+    env["LIBXML_CFLAGS"] = f"-I/usr/local/include/libxml2 -I/usr/include/libxml2 {inc_dirs}"
+    env["LIBXML_LIBS"] = f"{lib_dirs} -lxml2"
 
     compat_flags = load_compat_args(version)
     if compat_flags:

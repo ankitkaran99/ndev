@@ -3,7 +3,7 @@ from ndev.common.logger import logger
 from ndev.common.config import init_layout
 
 app = typer.Typer(
-    help="ndev: Compile, install, and manage isolated PHP-FPM versions on Debian.",
+    help="ndev: Compile, install, and manage isolated PHP-FPM versions on Linux (Debian, Ubuntu, openSUSE Tumbleweed/Leap).",
     no_args_is_help=True
 )
 
@@ -62,8 +62,10 @@ app.command("logs")(logs_cmd)
 from ndev.linux.commands.grok import grok_cmd
 app.command("grok")(grok_cmd)
 
-from ndev.linux.commands.vhost import vhost_cmd
+from ndev.linux.commands.vhost import vhost_cmd, vhost_list_cmd, vhost_remove_cmd
 app.command("vhost")(vhost_cmd)
+app.command("vhost-list")(vhost_list_cmd)
+app.command("vhost-remove")(vhost_remove_cmd)
 
 from ndev.linux.commands.ctl import ctl_cmd
 app.command("ctl")(ctl_cmd)

@@ -8,6 +8,7 @@ from pathlib import Path
 from rich.console import Console
 from ndev.common.constants import CURRENT_LINK
 from ndev.common.logger import logger
+from ndev.common.utils import which_binary
 
 console = Console()
 
@@ -33,8 +34,11 @@ def get_user_local_bin_dir() -> Path:
 
 def setup_cmd():
     """Install MariaDB, Nginx, and Composer on the system (elevates with sudo for system packages)."""
-    if not shutil.which("apt-get"):
-        logger.error("This setup command is only supported on Debian-based systems with apt.")
+    from ndev.common.distro import get_pkg_manager, get_distro_summary
+
+    pkg_mgr = get_pkg_manager()
+    if pkg_mgr not in ["apt", "zypper"]:
+        logger.error(f"Setup is supported on Debian/Ubuntu (apt) and openSUSE Leap/Tumbleweed (zypper). Detected: {get_distro_summary()}")
         raise typer.Exit(code=1)
         
     if not shutil.which("sudo"):
@@ -42,14 +46,51 @@ def setup_cmd():
         raise typer.Exit(code=1)
         
     try:
-        # 1. Update Package Lists
-        console.print("[bold yellow]Updating package lists (sudo apt-get update)...[/bold yellow]")
-        subprocess.run(["sudo", "apt-get", "update"], check=True)
-        
-        # 2. Install MariaDB and Nginx
-        console.print("\n[bold yellow]Installing MariaDB and Nginx (sudo apt-get install)...[/bold yellow]")
-        subprocess.run(["sudo", "apt-get", "install", "-y", "mariadb-server", "nginx", "curl"], check=True)
-        console.print("[bold green]MariaDB and Nginx installed successfully![/bold green]\n")
+        if pkg_mgr == "zypper":
+            # 1. Refresh Package Lists
+            console.print("[bold yellow]Refreshing openSUSE repositories (sudo zypper refresh)...[/bold yellow]")
+            subprocess.run(["sudo", "zypper", "--non-interactive", "refresh"], check=True)
+            
+            # 2. Install MariaDB, Nginx, curl, and Bubblewrap
+            console.print("\n[bold yellow]Installing MariaDB, Nginx, curl, and Bubblewrap (sudo zypper install)...[/bold yellow]")
+            packages = ["mariadb", "mariadb-client", "nginx", "curl", "bubblewrap"]
+            subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y"] + packages, check=True)
+
+            # Optional mkcert package
+            try:
+                subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y", "mkcert"], check=False, capture_output=True)
+                mkcert_bin = which_binary("mkcert")
+                if mkcert_bin:
+                    subprocess.run([mkcert_bin, "-install"], check=False, capture_output=True)
+            except Exception:
+                pass
+
+            try:
+                subprocess.run(["sudo", "systemctl", "enable", "--now", "mariadb"], check=False, capture_output=True)
+                subprocess.run(["sudo", "systemctl", "enable", "--now", "nginx"], check=False, capture_output=True)
+            except Exception:
+                pass
+
+            console.print("[bold green]MariaDB, Nginx, and Bubblewrap installed and configured successfully![/bold green]\n")
+        else:
+            # 1. Update Package Lists
+            console.print("[bold yellow]Updating package lists (sudo apt-get update)...[/bold yellow]")
+            subprocess.run(["sudo", "apt-get", "update"], check=True)
+            
+            # 2. Install MariaDB and Nginx
+            console.print("\n[bold yellow]Installing MariaDB and Nginx (sudo apt-get install)...[/bold yellow]")
+            subprocess.run(["sudo", "apt-get", "install", "-y", "mariadb-server", "nginx", "curl"], check=True)
+
+            # Optional mkcert package
+            try:
+                subprocess.run(["sudo", "apt-get", "install", "-y", "mkcert"], check=False, capture_output=True)
+                mkcert_bin = which_binary("mkcert")
+                if mkcert_bin:
+                    subprocess.run([mkcert_bin, "-install"], check=False, capture_output=True)
+            except Exception:
+                pass
+
+            console.print("[bold green]MariaDB and Nginx installed successfully![/bold green]\n")
         
         # 3. Install Composer
         local_bin = get_user_local_bin_dir()

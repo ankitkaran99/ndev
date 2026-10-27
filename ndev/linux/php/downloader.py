@@ -30,7 +30,7 @@ def download_php_source(filename: str, sha256_expected: str, download_url: str) 
             
     logger.info(f"Downloading {filename} from {download_url}...")
     
-    with httpx.Client() as client:
+    with httpx.Client(follow_redirects=True) as client:
         with client.stream("GET", download_url) as response:
             response.raise_for_status()
             total_size = int(response.headers.get("content-length", 0))

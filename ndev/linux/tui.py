@@ -35,6 +35,7 @@ from textual.widgets import (
 )
 
 from ndev.common.constants import NDEV_DIR, PHP_DIR, CURRENT_LINK, LOGS_DIR
+from ndev.common.utils import which_binary
 from ndev.linux.runtime.fpm import get_fpm_status, start_fpm, stop_fpm, restart_fpm
 from ndev.linux.runtime.pma import get_pma_status, start_pma, stop_pma, restart_pma, setup_pma
 from ndev.linux.runtime.mailpit import get_mailpit_status, start_mailpit, stop_mailpit, restart_mailpit, is_installed as is_mailpit_installed, setup_mailpit
@@ -570,7 +571,7 @@ class NdevDashboard(App):
             results = []
 
             # 1. Nginx
-            ng_installed = bool(shutil.which("nginx"))
+            ng_installed = bool(which_binary("nginx"))
             ng_running = False
             if ng_installed:
                 if shutil.which("systemctl"):
@@ -591,7 +592,7 @@ class NdevDashboard(App):
             })
 
             # 2. MariaDB / MySQL
-            db_installed = bool(shutil.which("mariadb") or shutil.which("mysql"))
+            db_installed = bool(which_binary("mariadb") or which_binary("mysql") or which_binary("mariadbd") or which_binary("mysqld"))
             db_running = False
             if db_installed:
                 if shutil.which("systemctl"):
@@ -683,20 +684,19 @@ class NdevDashboard(App):
     async def _fetch_vhosts_data(self) -> List[Dict[str, Any]]:
         """Parse Nginx virtual hosts configurations."""
         def _get() -> List[Dict[str, Any]]:
+            from ndev.linux.runtime.nginx_helper import get_vhost_search_dirs
             vhosts = []
-            search_dirs = [
-                Path("/etc/nginx/sites-available"),
-                NDEV_DIR / "vhosts",
-            ]
-            for sdir in search_dirs:
-                if not sdir.exists():
-                    continue
+            seen_domains = set()
+            for sdir in get_vhost_search_dirs():
                 for conf in sdir.glob("*.conf"):
                     try:
                         content = conf.read_text(errors="ignore")
                         # server_name
                         sn_match = re.search(r"server_name\s+([^;]+);", content)
                         domain = sn_match.group(1).split()[0] if sn_match else conf.stem
+                        if domain in seen_domains:
+                            continue
+                        seen_domains.add(domain)
 
                         # root
                         root_match = re.search(r"root\s+([^;]+);", content)
@@ -1110,14 +1110,22 @@ class NdevDashboard(App):
 
         def _do() -> str:
             from ndev.linux.commands.vhost import generate_local_cert
-            nginx_available = Path("/etc/nginx/sites-available")
-            nginx_enabled = Path("/etc/nginx/sites-enabled")
-            if not nginx_available.exists():
-                nginx_available = NDEV_DIR / "nginx" / "conf" / "ndev-vhosts"
-                nginx_enabled = nginx_available
-                nginx_available.mkdir(parents=True, exist_ok=True)
+            from ndev.linux.runtime.nginx_helper import (
+                get_nginx_vhost_dirs,
+                generate_vhost_config,
+                ensure_nginx_sites_enabled_included,
+                write_privileged_file,
+                symlink_privileged,
+                add_to_hosts_privileged,
+                reload_nginx,
+            )
 
-            conf_file = nginx_available / f"{domain}.conf"
+            vhost_dir, enabled_dir = get_nginx_vhost_dirs()
+            if enabled_dir:
+                ensure_nginx_sites_enabled_included()
+
+            conf_file = vhost_dir / f"{domain}.conf"
+
             cert_dir = NDEV_DIR / "certs"
             cert_path, key_path = None, None
             if ssl:
@@ -1126,72 +1134,24 @@ class NdevDashboard(App):
             mm = php_ver.replace(".", "")[:2] if "." in php_ver else php_ver
             selected_sock = NDEV_DIR / "run" / f"php{mm}.sock"
 
-            if ssl:
-                tpl = f"""server {{
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    server_name {domain};
-    ssl_certificate {cert_path};
-    ssl_certificate_key {key_path};
-    root {root};
-    index index.php index.html index.htm;
-    access_log /var/log/nginx/{domain}.access.log;
-    error_log  /var/log/nginx/{domain}.error.log;
-    location / {{
-        try_files $uri $uri/ /index.php?$query_string;
-    }}
-    location ~ \\.php$ {{
-        include snippets/fastcgi-php.conf;
-        fastcgi_pass unix:{selected_sock};
-    }}
-    location ~ /\\.ht {{
-        deny all;
-    }}
-}}
-"""
-            else:
-                tpl = f"""server {{
-    listen 80;
-    listen [::]:80;
-    server_name {domain};
-    root {root};
-    index index.php index.html index.htm;
-    access_log /var/log/nginx/{domain}.access.log;
-    error_log  /var/log/nginx/{domain}.error.log;
-    location / {{
-        try_files $uri $uri/ /index.php?$query_string;
-    }}
-    location ~ \\.php$ {{
-        include snippets/fastcgi-php.conf;
-        fastcgi_pass unix:{selected_sock};
-    }}
-    location ~ /\\.ht {{
-        deny all;
-    }}
-}}
-"""
-            conf_file.write_text(tpl)
-            if nginx_enabled != nginx_available:
-                link = nginx_enabled / f"{domain}.conf"
-                link.unlink(missing_ok=True)
-                link.symlink_to(conf_file)
+            tpl = generate_vhost_config(
+                domain=domain,
+                root=root,
+                selected_sock=selected_sock,
+                ssl=bool(ssl),
+                cert_path=cert_path,
+                key_path=key_path,
+            )
+            write_privileged_file(conf_file, tpl)
+            if enabled_dir and enabled_dir != vhost_dir:
+                link = enabled_dir / f"{domain}.conf"
+                symlink_privileged(conf_file, link)
 
-            # Add /etc/hosts entry if writable
-            try:
-                hosts = Path("/etc/hosts")
-                if hosts.exists():
-                    txt = hosts.read_text()
-                    if domain not in txt:
-                        with hosts.open("a") as hf:
-                            hf.write(f"\n127.0.0.1 {domain}\n")
-            except Exception:
-                pass
+            # Add /etc/hosts entry
+            add_to_hosts_privileged(domain)
 
             # Reload Nginx
-            try:
-                subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, timeout=5)
-            except Exception:
-                pass
+            reload_nginx()
             return str(conf_file)
 
         try:
@@ -1230,14 +1190,8 @@ class NdevDashboard(App):
         self.notify(f"Deleting vhost {domain}...", severity="information")
 
         def _do() -> None:
-            for d in [Path("/etc/nginx/sites-enabled"), Path("/etc/nginx/sites-available"), NDEV_DIR / "nginx" / "conf" / "ndev-vhosts"]:
-                f = d / f"{domain}.conf"
-                if f.exists() or f.is_symlink():
-                    f.unlink()
-            try:
-                subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, timeout=5)
-            except Exception:
-                pass
+            from ndev.linux.runtime.nginx_helper import remove_vhost
+            remove_vhost(domain)
 
         try:
             await asyncio.to_thread(_do)
@@ -1340,13 +1294,19 @@ class NdevDashboard(App):
             elif key == "mailpit":
                 setup_mailpit()
             elif key == "redis":
-                if shutil.which("apt"):
+                if shutil.which("zypper"):
+                    subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y", "redis"], check=True)
+                elif shutil.which("apt") or shutil.which("apt-get"):
                     subprocess.run(["sudo", "apt-get", "install", "-y", "redis-server"], check=True)
             elif key == "nginx":
-                if shutil.which("apt"):
+                if shutil.which("zypper"):
+                    subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y", "nginx"], check=True)
+                elif shutil.which("apt") or shutil.which("apt-get"):
                     subprocess.run(["sudo", "apt-get", "install", "-y", "nginx"], check=True)
             elif key == "mariadb":
-                if shutil.which("apt"):
+                if shutil.which("zypper"):
+                    subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y", "mariadb", "mariadb-client"], check=True)
+                elif shutil.which("apt") or shutil.which("apt-get"):
                     subprocess.run(["sudo", "apt-get", "install", "-y", "mariadb-server"], check=True)
 
             elif key.startswith("mod:"):

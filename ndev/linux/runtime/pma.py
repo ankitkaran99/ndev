@@ -24,6 +24,7 @@ if not PMA_DIR.exists() and (NDEV_DIR / "phpmyadmin").exists():
 PMA_PID_FILE = RUN_DIR / "pma.pid"
 PMA_PORT_FILE = RUN_DIR / "pma.port"
 PMA_LOG_FILE = LOGS_DIR / "pma.log"
+DEFAULT_PMA_VERSION = "5.2.3"
 
 def download_file(url: str, dest_path: Path):
     with dest_path.open("wb") as f:
@@ -67,9 +68,9 @@ def find_free_port(start_port=8080) -> int:
                 port += 1
     raise RuntimeError("No free ports found.")
 
-def setup_pma():
+def setup_pma(version: str = None):
     """Download and set up phpMyAdmin if not already setup."""
-    if PMA_DIR.exists() and (PMA_DIR / "index.php").exists():
+    if not version and PMA_DIR.exists() and (PMA_DIR / "index.php").exists():
         return
         
     console.print("[bold yellow]phpMyAdmin is not set up. Installing now...[/bold yellow]")
@@ -77,7 +78,8 @@ def setup_pma():
     zip_path = NDEV_DIR / "phpmyadmin.zip"
     
     try:
-        download_file("https://www.phpmyadmin.net/downloads/phpMyAdmin-latest-all-languages.zip", zip_path)
+        url = f"https://files.phpmyadmin.net/phpMyAdmin/{version}/phpMyAdmin-{version}-all-languages.zip" if version else "https://www.phpmyadmin.net/downloads/phpMyAdmin-latest-all-languages.zip"
+        download_file(url, zip_path)
         
         if temp_dir.exists():
             shutil.rmtree(temp_dir)
@@ -124,6 +126,8 @@ $cfg['Servers'][$i]['AllowNoPassword'] = true;
             shutil.rmtree(temp_dir)
         if zip_path.exists():
             zip_path.unlink()
+
+install_pma = setup_pma
 
 def start_pma(port: int = None):
     """Start phpMyAdmin service in background."""
@@ -175,6 +179,7 @@ def start_pma(port: int = None):
         stderr=log_fd,
         start_new_session=True
     )
+    log_fd.close()
     
     PMA_PID_FILE.write_text(str(proc.pid))
     PMA_PORT_FILE.write_text(str(port))

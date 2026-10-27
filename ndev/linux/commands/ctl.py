@@ -20,18 +20,44 @@ def get_user_ndev_dir() -> Path:
             pass
     return Path(os.path.expanduser("~/.ndev"))
 
+def resolve_service_name(service: str) -> str:
+    """Resolve service name aliases across Linux distros (e.g. mariadb/mysql, redis/redis-server)."""
+    if service in ["mariadb", "mysql"]:
+        for name in ["mariadb", "mysql"]:
+            if shutil.which("systemctl"):
+                res = subprocess.run(["systemctl", "list-unit-files", f"{name}.service"], capture_output=True, text=True)
+                if name in res.stdout:
+                    return name
+            elif Path(f"/etc/init.d/{name}").exists():
+                return name
+        return "mariadb"
+    if service in ["redis", "redis-server"]:
+        for name in ["redis", "redis-server"]:
+            if shutil.which("systemctl"):
+                res = subprocess.run(["systemctl", "list-unit-files", f"{name}.service"], capture_output=True, text=True)
+                if name in res.stdout:
+                    return name
+            elif Path(f"/etc/init.d/{name}").exists():
+                return name
+        return "redis"
+    return service
+
+from ndev.common.utils import resolve_installed_version
+
 def service_exists(service: str) -> bool:
     if service == "pma":
         return True
     if service.startswith("ndev-"):
         version = service[5:]
-        return (get_user_ndev_dir() / "php" / version).exists()
+        v = resolve_installed_version(version)
+        return (get_user_ndev_dir() / "php" / (v or version)).exists()
         
+    resolved = resolve_service_name(service)
     if shutil.which("systemctl"):
-        res = subprocess.run(["systemctl", "list-unit-files", f"{service}.service"], capture_output=True, text=True)
-        return service in res.stdout
+        res = subprocess.run(["systemctl", "list-unit-files", f"{resolved}.service"], capture_output=True, text=True)
+        return resolved in res.stdout
     else:
-        return Path(f"/etc/init.d/{service}").exists()
+        return Path(f"/etc/init.d/{resolved}").exists()
 
 def service_status(service: str) -> str:
     if not service_exists(service):
@@ -48,7 +74,7 @@ def service_status(service: str) -> str:
             return "STOPPED"
 
     if service.startswith("ndev-"):
-        version = service[5:]
+        version = resolve_installed_version(service[5:]) or service[5:]
         script_path = sys.argv[0]
         res = subprocess.run([sys.executable, script_path, "status", version], capture_output=True, text=True)
         if "Running" in res.stdout:
@@ -57,7 +83,8 @@ def service_status(service: str) -> str:
             return "STOPPED"
             
     if shutil.which("systemctl"):
-        res = subprocess.run(["systemctl", "is-active", "--quiet", service])
+        resolved = resolve_service_name(service)
+        res = subprocess.run(["systemctl", "is-active", "--quiet", resolved])
         return "RUNNING" if res.returncode == 0 else "STOPPED"
     return "UNKNOWN"
 
@@ -81,15 +108,16 @@ def manage_service(service: str, action: str):
         elif action == "restart":
             restart_pma()
     elif service.startswith("ndev-"):
-        version = service[5:]
+        version = resolve_installed_version(service[5:]) or service[5:]
         script_path = sys.argv[0]
         subprocess.run([sys.executable, script_path, action, version])
     else:
+        resolved = resolve_service_name(service)
         cmd = ["sudo"]
         if shutil.which("systemctl"):
-            cmd.extend(["systemctl", action, service])
+            cmd.extend(["systemctl", action, resolved])
         else:
-            cmd.extend(["service", service, action])
+            cmd.extend(["service", resolved, action])
         subprocess.run(cmd)
     console.print("[green]Done[/green]")
 

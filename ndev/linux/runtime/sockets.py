@@ -2,8 +2,10 @@ from pathlib import Path
 from ndev.common.constants import RUN_DIR
 
 def get_major_minor(version: str) -> str:
-    parts = version.split(".")
-    return f"{parts[0]}{parts[1]}"
+    parts = str(version).split(".")
+    if len(parts) >= 2:
+        return f"{parts[0]}{parts[1]}"
+    return str(version)
 
 def get_socket_path(version: str) -> Path:
     """Return the UNIX socket path for a PHP version."""

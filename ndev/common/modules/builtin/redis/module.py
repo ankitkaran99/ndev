@@ -138,8 +138,11 @@ class Module:
             # Linux: try system package or download/compile
             if not shutil.which("redis-server"):
                 try:
-                    subprocess.run(["sudo", "apt-get", "update"], capture_output=True)
-                    subprocess.run(["sudo", "apt-get", "install", "-y", "redis-server"], capture_output=True)
+                    if shutil.which("zypper"):
+                        subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y", "redis"], capture_output=True)
+                    elif shutil.which("apt-get") or shutil.which("apt"):
+                        subprocess.run(["sudo", "apt-get", "update"], capture_output=True)
+                        subprocess.run(["sudo", "apt-get", "install", "-y", "redis-server"], capture_output=True)
                 except Exception:
                     pass
 

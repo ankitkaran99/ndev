@@ -94,3 +94,62 @@ def get_version_or_prompt(version: str = None, prompt_message: str = "PHP versio
             
     return typer.prompt(prompt_message).strip()
 
+def resolve_installed_version(version: str | None) -> str | None:
+    """Resolve an installed PHP version, matching exact name or major.minor prefix."""
+    if not version:
+        return version
+    from ndev.common.constants import PHP_DIR
+    if not PHP_DIR.exists():
+        return version
+    direct_path = PHP_DIR / version
+    if direct_path.exists() and direct_path.is_dir():
+        return version
+    # Try prefix matching (e.g. '8.4' -> '8.4.27')
+    matches = [
+        d.name for d in PHP_DIR.iterdir()
+        if d.is_dir() and (d.name == version or d.name.startswith(f"{version}."))
+    ]
+    if matches:
+        from packaging.version import parse as parse_version
+        try:
+            matches.sort(key=parse_version, reverse=True)
+        except Exception:
+            matches.sort(reverse=True)
+        return matches[0]
+    return version
+
+def which_binary(cmd: str) -> str | None:
+    """
+    Find executable in PATH plus standard system admin/daemon directories
+    (/usr/sbin, /sbin, /usr/local/sbin, ~/.local/bin, ~/.ndev/bin).
+    Essential on Linux where daemons (e.g. nginx, mysqld) are in /usr/sbin,
+    which is not in standard non-root user PATH.
+    """
+    if not cmd:
+        return None
+    import shutil
+    import os
+    from pathlib import Path
+    from ndev.common.constants import NDEV_DIR
+
+    found = shutil.which(cmd)
+    if found:
+        return found
+
+    p = Path(cmd)
+    if p.is_file() and os.access(p, os.X_OK):
+        return str(p.resolve())
+
+    extra_dirs = [
+        "/usr/sbin",
+        "/sbin",
+        "/usr/local/sbin",
+        "/usr/bin",
+        "/bin",
+        "/usr/local/bin",
+        str(Path.home() / ".local" / "bin"),
+        str(NDEV_DIR / "bin"),
+    ]
+    path_env = os.environ.get("PATH", "")
+    extended_path = ":".join([path_env] + extra_dirs) if path_env else ":".join(extra_dirs)
+    return shutil.which(cmd, path=extended_path)

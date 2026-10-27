@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-NDEV_DIR = Path(os.path.expanduser("~/.ndev")).resolve()
+NDEV_DIR = Path(os.environ.get("NDEV_DIR", os.path.expanduser("~/.ndev"))).resolve()
 CACHE_DIR = NDEV_DIR / "cache"
 DOWNLOADS_DIR = NDEV_DIR / "downloads"
 BUILDS_DIR = NDEV_DIR / "builds"

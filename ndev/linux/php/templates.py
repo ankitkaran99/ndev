@@ -76,8 +76,10 @@ pm.max_spare_servers = 3
 """
 
 def get_major_minor(version: str) -> str:
-    parts = version.split(".")
-    return f"{parts[0]}{parts[1]}"
+    parts = str(version).split(".")
+    if len(parts) >= 2:
+        return f"{parts[0]}{parts[1]}"
+    return str(version)
 
 def write_default_configs(prefix: Path, version: str):
     """Generate and write default configs to the installed PHP prefix."""

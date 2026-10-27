@@ -5,6 +5,8 @@ from pathlib import Path
 from ndev.common.constants import PHP_DIR, CURRENT_LINK
 from ndev.common.logger import logger
 
+from ndev.common.utils import resolve_installed_version
+
 def use_cmd(version: str = typer.Argument(None, help="PHP version to use (must be installed)")):
     """Set a PHP version as the active version."""
     if not version:
@@ -44,6 +46,7 @@ def use_cmd(version: str = typer.Argument(None, help="PHP version to use (must b
         logger.error("PHP version is required.")
         raise typer.Exit(code=1)
         
+    version = resolve_installed_version(version)
     target = PHP_DIR / version
 
     if not target.exists():

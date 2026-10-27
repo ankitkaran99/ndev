@@ -135,11 +135,14 @@ class Module:
                             except Exception:
                                 pass
         else:
-            # Linux: try installing via system package manager or apt
+            # Linux: try installing via system package manager
             if not shutil.which("mongod"):
                 try:
-                    subprocess.run(["sudo", "apt-get", "update"], capture_output=True)
-                    subprocess.run(["sudo", "apt-get", "install", "-y", "mongodb-org", "mongodb"], capture_output=True)
+                    if shutil.which("zypper"):
+                        subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y", "mongodb"], capture_output=True)
+                    elif shutil.which("apt-get") or shutil.which("apt"):
+                        subprocess.run(["sudo", "apt-get", "update"], capture_output=True)
+                        subprocess.run(["sudo", "apt-get", "install", "-y", "mongodb-org", "mongodb"], capture_output=True)
                 except Exception:
                     pass
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import platform
 import subprocess
 import urllib.request
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from ndev.common.constants import NDEV_DIR
+from ndev.common.utils import which_binary
 from ndev.linux.runtime import mailpit as mailpit_rt, pma as pma_rt
 
 USER_AGENT = "ndev/0.1.0"
@@ -50,16 +52,61 @@ def _clean_ver(v: Optional[str]) -> str:
 
 
 
+def _check_pkg_update(pkg_name: str, alt_pkg_names: Optional[list[str]] = None) -> tuple[bool, Optional[str]]:
+    """Check if an update is available for a system package (zypper or apt)."""
+    names = [pkg_name] + (alt_pkg_names or [])
+    if shutil.which("zypper"):
+        try:
+            res = subprocess.run(["zypper", "--non-interactive", "list-updates"], capture_output=True, text=True, timeout=15)
+            # zypper output table format: S | Repository | Name | Current Version | Available Version | Arch
+            for line in res.stdout.splitlines():
+                parts = [p.strip() for p in line.split("|")]
+                if len(parts) >= 5 and any(parts[2].lower() == n.lower() for n in names):
+                    avail_ver = parts[4]
+                    return True, avail_ver
+        except Exception:
+            pass
+    elif shutil.which("apt"):
+        for n in names:
+            try:
+                res = subprocess.run(["apt", "list", "--upgradable", n], capture_output=True, text=True, timeout=10)
+                if n in res.stdout and "upgradable from" in res.stdout:
+                    m = re.search(rf"{re.escape(n)}/[\w\-]+\s+(\S+)", res.stdout)
+                    return True, m.group(1) if m else None
+            except Exception:
+                pass
+    return False, None
+
+
+def _upgrade_system_packages(packages: list[str]) -> tuple[bool, str]:
+    """Upgrade system packages using zypper or apt."""
+    if shutil.which("zypper"):
+        try:
+            subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y"] + packages, check=True)
+            return True, "Packages upgraded successfully via zypper."
+        except Exception as e:
+            return False, f"zypper upgrade failed: {e}"
+    elif shutil.which("apt") or shutil.which("apt-get"):
+        try:
+            subprocess.run(["sudo", "apt-get", "update"], check=True)
+            subprocess.run(["sudo", "apt-get", "install", "-y"] + packages, check=True)
+            return True, "Packages upgraded successfully via apt."
+        except Exception as e:
+            return False, f"apt upgrade failed: {e}"
+    return False, "No supported package manager found (zypper or apt)."
+
+
 # 1. NGINX
 def get_nginx_info() -> ComponentInfo:
-    installed = bool(shutil.which("nginx"))
+    nginx_bin = which_binary("nginx")
+    installed = bool(nginx_bin)
     curr_ver = None
     latest_ver = None
     err = None
 
     if installed:
         try:
-            res = subprocess.run(["nginx", "-v"], capture_output=True, text=True, timeout=5)
+            res = subprocess.run([nginx_bin, "-v"], capture_output=True, text=True, timeout=5)
             out = res.stderr or res.stdout
             m = re.search(r"nginx/(\d+\.\d+\.\d+)", out)
             if m:
@@ -67,18 +114,14 @@ def get_nginx_info() -> ComponentInfo:
         except Exception as e:
             err = str(e)
 
-    # Check apt update availability if on Debian/Ubuntu
+    # Check package update availability
     update_avail = False
-    if installed and shutil.which("apt"):
-        try:
-            res = subprocess.run(["apt", "list", "--upgradable", "nginx"], capture_output=True, text=True, timeout=10)
-            if "nginx" in res.stdout and "upgradable from" in res.stdout:
-                update_avail = True
-                m = re.search(r"nginx/[\w\-]+\s+(\S+)", res.stdout)
-                if m:
-                    latest_ver = m.group(1)
-        except Exception:
-            pass
+    if installed:
+        up_avail, up_ver = _check_pkg_update("nginx")
+        if up_avail:
+            update_avail = True
+            if up_ver:
+                latest_ver = up_ver
 
     if not latest_ver and curr_ver:
         latest_ver = curr_ver
@@ -93,15 +136,11 @@ def get_nginx_info() -> ComponentInfo:
 
 
 def upgrade_nginx() -> tuple[bool, str]:
-    if not shutil.which("apt"):
-        return False, "Package manager 'apt' not found."
-    try:
-        subprocess.run(["sudo", "apt-get", "update"], check=True)
-        subprocess.run(["sudo", "apt-get", "--only-upgrade", "install", "-y", "nginx"], check=True)
+    ok, msg = _upgrade_system_packages(["nginx"])
+    if ok:
         info = get_nginx_info()
         return True, f"Nginx upgraded successfully ({info.current_version})."
-    except Exception as e:
-        return False, f"Nginx upgrade failed: {e}"
+    return False, f"Nginx upgrade failed: {msg}"
 
 
 # 2. MAILPIT
@@ -164,14 +203,17 @@ def upgrade_mailpit() -> tuple[bool, str]:
 
 # 3. MARIADB
 def get_mariadb_info() -> ComponentInfo:
-    installed = bool(shutil.which("mariadb") or shutil.which("mysql") or shutil.which("mysqld"))
+    installed_exe = (
+        which_binary("mariadb") or which_binary("mariadbd") or which_binary("mysql") or which_binary("mysqld")
+    )
+    installed = bool(installed_exe)
     curr_ver = None
     latest_ver = None
     err = None
 
     if installed:
         try:
-            exe = shutil.which("mariadbd") or shutil.which("mysqld") or shutil.which("mysql")
+            exe = installed_exe
             if exe:
                 res = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
                 m = re.search(r"(\d+\.\d+\.\d+)", res.stdout or res.stderr)
@@ -181,16 +223,12 @@ def get_mariadb_info() -> ComponentInfo:
             err = str(e)
 
     update_avail = False
-    if installed and shutil.which("apt"):
-        try:
-            res = subprocess.run(["apt", "list", "--upgradable", "mariadb-server"], capture_output=True, text=True, timeout=10)
-            if "mariadb-server" in res.stdout and "upgradable from" in res.stdout:
-                update_avail = True
-                m = re.search(r"mariadb-server/[\w\-]+\s+(\S+)", res.stdout)
-                if m:
-                    latest_ver = m.group(1)
-        except Exception:
-            pass
+    if installed:
+        up_avail, up_ver = _check_pkg_update("mariadb", alt_pkg_names=["mariadb-server", "mariadb-client"])
+        if up_avail:
+            update_avail = True
+            if up_ver:
+                latest_ver = up_ver
 
     if not latest_ver and curr_ver:
         latest_ver = curr_ver
@@ -205,15 +243,12 @@ def get_mariadb_info() -> ComponentInfo:
 
 
 def upgrade_mariadb() -> tuple[bool, str]:
-    if not shutil.which("apt"):
-        return False, "Package manager 'apt' not found."
-    try:
-        subprocess.run(["sudo", "apt-get", "update"], check=True)
-        subprocess.run(["sudo", "apt-get", "--only-upgrade", "install", "-y", "mariadb-server"], check=True)
+    pkgs = ["mariadb", "mariadb-client"] if shutil.which("zypper") else ["mariadb-server"]
+    ok, msg = _upgrade_system_packages(pkgs)
+    if ok:
         info = get_mariadb_info()
         return True, f"MariaDB upgraded successfully ({info.current_version})."
-    except Exception as e:
-        return False, f"MariaDB upgrade failed: {e}"
+    return False, f"MariaDB upgrade failed: {msg}"
 
 
 # 4. PHPMYADMIN
@@ -288,14 +323,15 @@ def upgrade_pma() -> tuple[bool, str]:
 
 # 5. MKCERT
 def get_mkcert_info() -> ComponentInfo:
-    installed = bool(shutil.which("mkcert"))
+    mkcert_bin = which_binary("mkcert")
+    installed = bool(mkcert_bin)
     curr_ver = None
     latest_ver = None
     err = None
 
     if installed:
         try:
-            res = subprocess.run(["mkcert", "-version"], capture_output=True, text=True, timeout=5)
+            res = subprocess.run([mkcert_bin, "-version"], capture_output=True, text=True, timeout=5)
             curr_ver = res.stdout.strip() or res.stderr.strip()
         except Exception as e:
             err = str(e)
@@ -321,29 +357,74 @@ def get_mkcert_info() -> ComponentInfo:
     return ComponentInfo("mkcert", "mkcert Local SSL", curr_ver, latest_ver, update_avail, installed, status, err)
 
 
-def upgrade_mkcert() -> tuple[bool, str]:
-    if not shutil.which("apt"):
-        return False, "Package manager 'apt' not found."
+def _download_latest_mkcert() -> tuple[bool, str]:
+    info = get_mkcert_info()
+    target_ver = info.latest_version or "v1.4.4"
+    if not target_ver.startswith("v"):
+        target_ver = f"v{target_ver}"
+    dest = Path.home() / ".local" / "bin" / "mkcert"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    m_arch = platform.machine().lower()
+    if m_arch in ["x86_64", "amd64"]:
+        arch_suffix = "amd64"
+    elif m_arch in ["aarch64", "arm64"]:
+        arch_suffix = "arm64"
+    elif "arm" in m_arch:
+        arch_suffix = "arm"
+    else:
+        arch_suffix = "amd64"
+
+    url = f"https://github.com/FiloSottile/mkcert/releases/download/{target_ver}/mkcert-{target_ver}-linux-{arch_suffix}"
     try:
-        subprocess.run(["sudo", "apt-get", "update"], check=True)
-        subprocess.run(["sudo", "apt-get", "--only-upgrade", "install", "-y", "mkcert"], check=True)
-        subprocess.run(["mkcert", "-install"], check=True)
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as f:
+            f.write(resp.read())
+        dest.chmod(0o755)
+
+        # Also link to ~/.ndev/bin/mkcert
+        ndev_bin = NDEV_DIR / "bin" / "mkcert"
+        try:
+            ndev_bin.parent.mkdir(parents=True, exist_ok=True)
+            if ndev_bin.exists() or ndev_bin.is_symlink():
+                ndev_bin.unlink()
+            ndev_bin.symlink_to(dest)
+        except Exception:
+            pass
+
+        # Attempt -install if passwordless sudo or root is available; don't block on password prompt
+        try:
+            can_elevate = (os.geteuid() == 0)
+            if not can_elevate and shutil.which("sudo"):
+                res = subprocess.run(["sudo", "-n", "true"], capture_output=True)
+                can_elevate = (res.returncode == 0)
+            if can_elevate:
+                subprocess.run([str(dest), "-install"], check=False, capture_output=True)
+        except Exception:
+            pass
+
         info = get_mkcert_info()
-        return True, f"mkcert upgraded successfully ({info.current_version})."
+        return True, f"mkcert installed/upgraded successfully ({info.current_version or target_ver})."
     except Exception as e:
-        return False, f"mkcert upgrade failed: {e}"
+        return False, f"mkcert binary download failed: {e}"
+
+
+def upgrade_mkcert() -> tuple[bool, str]:
+    """Download and set up latest standalone mkcert binary (unprivileged, zero sudo required)."""
+    return _download_latest_mkcert()
 
 
 # 6. COMPOSER
 def get_composer_info() -> ComponentInfo:
-    installed = bool(shutil.which("composer"))
+    composer_bin = which_binary("composer")
+    installed = bool(composer_bin)
     curr_ver = None
     latest_ver = None
     err = None
 
     if installed:
         try:
-            res = subprocess.run(["composer", "--version"], capture_output=True, text=True, timeout=10)
+            res = subprocess.run([composer_bin, "--version"], capture_output=True, text=True, timeout=10)
             m = re.search(r"Composer (?:version )?(\d+\.\d+\.\d+)", res.stdout or res.stderr)
             if m:
                 curr_ver = m.group(1)
@@ -374,8 +455,9 @@ def get_composer_info() -> ComponentInfo:
 
 def upgrade_composer() -> tuple[bool, str]:
     try:
-        if shutil.which("composer"):
-            res = subprocess.run(["composer", "self-update"], capture_output=True, text=True, timeout=60)
+        composer_bin = which_binary("composer")
+        if composer_bin:
+            res = subprocess.run([composer_bin, "self-update"], capture_output=True, text=True, timeout=60)
             if res.returncode == 0:
                 info = get_composer_info()
                 return True, f"Composer upgraded successfully ({info.current_version})."

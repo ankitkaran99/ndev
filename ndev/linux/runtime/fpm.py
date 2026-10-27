@@ -4,16 +4,19 @@ from pathlib import Path
 import subprocess
 from ndev.common.constants import PHP_DIR
 from ndev.common.logger import logger
+from ndev.common.utils import resolve_installed_version
 from ndev.linux.runtime.process import is_pid_running, read_pid_file, kill_process
 from ndev.linux.runtime.sockets import get_pid_path, get_socket_path
 
 def get_fpm_binary(version: str) -> Path:
     """Get the path to php-fpm binary for a version."""
+    version = resolve_installed_version(version) or version
     prefix = PHP_DIR / version
     return prefix / "sbin" / "php-fpm"
 
 def start_fpm(version: str):
     """Start PHP-FPM daemon for a version."""
+    version = resolve_installed_version(version) or version
     pid_file = get_pid_path(version)
     pid = read_pid_file(pid_file)
     
@@ -51,6 +54,7 @@ def start_fpm(version: str):
 
 def stop_fpm(version: str):
     """Stop PHP-FPM daemon for a version."""
+    version = resolve_installed_version(version) or version
     pid_file = get_pid_path(version)
     pid = read_pid_file(pid_file)
     
@@ -84,6 +88,7 @@ def stop_fpm(version: str):
 
 def reload_fpm(version: str):
     """Gracefully reload PHP-FPM daemon (SIGUSR2)."""
+    version = resolve_installed_version(version) or version
     pid_file = get_pid_path(version)
     pid = read_pid_file(pid_file)
     

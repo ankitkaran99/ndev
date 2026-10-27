@@ -11,8 +11,11 @@ class SandboxManager:
         """Prepare local directories in ~/.ndev/chroot for mounting."""
         for sub_dir in ["bin", "sbin", "lib", "lib64", "usr", "etc", "proc", "dev", "sys", "tmp", "builds", "home"]:
             (self.chroot_dir / sub_dir).mkdir(parents=True, exist_ok=True)
-        # Ensure usr/local exists
-        (self.chroot_dir / "usr" / "local").mkdir(parents=True, exist_ok=True)
+        # Ensure usr/local hierarchy exists
+        local_dir = self.chroot_dir / "usr" / "local"
+        local_dir.mkdir(parents=True, exist_ok=True)
+        for sub in ["bin", "lib", "lib64", "include", "share"]:
+            (local_dir / sub).mkdir(parents=True, exist_ok=True)
 
     def get_bwrap_command(self, cmd_args, cwd=None):
         """Build bubblewrap command that mounts the host system read-only."""
@@ -50,10 +53,39 @@ class SandboxManager:
         if env is None:
             env = os.environ.copy()
             
-        env["PKG_CONFIG_PATH"] = "/usr/local/lib/pkgconfig:/usr/local/lib/x86_64-linux-gnu/pkgconfig:" + env.get("PKG_CONFIG_PATH", "")
-        env["LD_LIBRARY_PATH"] = "/usr/local/lib:/usr/local/lib/x86_64-linux-gnu:" + env.get("LD_LIBRARY_PATH", "")
-        env["LIBRARY_PATH"] = "/usr/local/lib:/usr/local/lib/x86_64-linux-gnu:" + env.get("LIBRARY_PATH", "")
-        env["CPATH"] = "/usr/local/include:" + env.get("CPATH", "")
+        pkg_paths = [
+            "/usr/local/lib64/pkgconfig",
+            "/usr/local/lib/pkgconfig",
+            "/usr/local/lib/x86_64-linux-gnu/pkgconfig",
+            "/usr/lib64/pkgconfig",
+            "/usr/lib/x86_64-linux-gnu/pkgconfig",
+            "/usr/lib/pkgconfig",
+            "/usr/share/pkgconfig",
+        ]
+        existing_pkg = [env.get("PKG_CONFIG_PATH")] if env.get("PKG_CONFIG_PATH") else []
+        env["PKG_CONFIG_PATH"] = ":".join(pkg_paths + existing_pkg)
+
+        lib_paths = [
+            "/usr/local/lib64",
+            "/usr/local/lib",
+            "/usr/local/lib/x86_64-linux-gnu",
+            "/usr/lib64",
+            "/usr/lib/x86_64-linux-gnu",
+            "/usr/lib",
+        ]
+        existing_ld = [env.get("LD_LIBRARY_PATH")] if env.get("LD_LIBRARY_PATH") else []
+        env["LD_LIBRARY_PATH"] = ":".join(lib_paths + existing_ld)
+
+        existing_lib = [env.get("LIBRARY_PATH")] if env.get("LIBRARY_PATH") else []
+        env["LIBRARY_PATH"] = ":".join(lib_paths + existing_lib)
+
+        include_paths = [
+            "/usr/local/include",
+            "/usr/include",
+        ]
+        existing_cpath = [env.get("CPATH")] if env.get("CPATH") else []
+        env["CPATH"] = ":".join(include_paths + existing_cpath)
+
         env["PATH"] = "/usr/local/bin:" + env.get("PATH", "")
         
         bwrap_cmd = self.get_bwrap_command(cmd_args, cwd=cwd)

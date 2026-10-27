@@ -71,11 +71,11 @@ def main(
     console.print(f"\n[bold blue]Upgrading {len(targets)} component(s): {', '.join(targets)}...[/bold blue]\n")
 
     for target in targets:
-        with console.status(f"[bold green]Upgrading {target}...[/bold green]"):
-            ok, msg = upgrade_rt.upgrade_component(target)
+        console.print(f"[bold cyan]Upgrading {target}...[/bold cyan]")
+        ok, msg = upgrade_rt.upgrade_component(target)
         if ok:
-            console.print(f"[bold green]✓ {msg}[/bold green]")
+            console.print(f"[bold green]✓ {msg}[/bold green]\n")
         else:
-            console.print(f"[bold red]✗ {msg}[/bold red]")
+            console.print(f"[bold red]✗ {msg}[/bold red]\n")
 
     console.print("\n[bold green]Upgrade process complete![/bold green]")

@@ -127,8 +127,11 @@ class Module:
             # Linux: try installing via system package manager
             if not shutil.which("pg_ctl"):
                 try:
-                    subprocess.run(["sudo", "apt-get", "update"], capture_output=True)
-                    subprocess.run(["sudo", "apt-get", "install", "-y", "postgresql", "postgresql-client"], capture_output=True)
+                    if shutil.which("zypper"):
+                        subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y", "postgresql", "postgresql-server"], capture_output=True)
+                    elif shutil.which("apt-get") or shutil.which("apt"):
+                        subprocess.run(["sudo", "apt-get", "update"], capture_output=True)
+                        subprocess.run(["sudo", "apt-get", "install", "-y", "postgresql", "postgresql-client"], capture_output=True)
                 except Exception:
                     pass
 

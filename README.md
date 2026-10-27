@@ -17,7 +17,7 @@
 
 ---
 
-`ndev` is an all-in-one developer environment manager that isolates, orchestrates, and runs multi-version **PHP** runtimes, **Nginx** web server, **MariaDB / MySQL**, **Redis** in-memory store, **phpMyAdmin**, **Mailpit** email sandbox, local **SSL** certificates (`mkcert`), and public HTTP tunnels (`ngrok`) on **Windows 10/11** and **Linux** (Debian/Ubuntu).
+`ndev` is an all-in-one developer environment manager that isolates, orchestrates, and runs multi-version **PHP** runtimes, **Nginx** web server, **MariaDB / MySQL**, **Redis** in-memory store, **phpMyAdmin**, **Mailpit** email sandbox, local **SSL** certificates (`mkcert`), and public HTTP tunnels (`ngrok`) on **Windows 10/11** and **Linux** (Debian, Ubuntu, openSUSE Tumbleweed, and openSUSE Leap).
 
 ---
 
@@ -25,7 +25,7 @@
 
 - **Multi-Version PHP Environment**:
   - **Windows**: Zero-compilation prebuilt official binaries from `windows.php.net` (PHP 5.6 – 8.5, Thread-Safe & Non-Thread-Safe, x64/x86).
-  - **Linux**: Sandboxed, unprivileged source compilation with `bubblewrap` and self-healing multiarch library paths.
+  - **Linux**: Sandboxed, unprivileged source compilation with `bubblewrap` and self-healing multiarch library paths (Debian/Ubuntu multiarch and openSUSE `/usr/lib64`).
 - **Process Orchestration & FastCGI / FPM**:
   - **Windows**: Multi-process `php-cgi.exe` FastCGI worker pools load-balanced through Nginx `upstream` blocks.
   - **Linux**: Native `php-fpm` worker daemons over isolated Unix sockets (`~/.ndev/run/php<ver>.sock`).
@@ -59,18 +59,18 @@ ndev/
     └── runtime/            # FPM, PMA, Mailpit, and systemd daemons
 ```
 
-| Subsystem | Windows 10/11 (`ndev-win`) | Linux Debian/Ubuntu (`ndev-linux`) |
+| Subsystem | Windows 10/11 (`ndev-win`) | Linux (Debian, Ubuntu, openSUSE Tumbleweed/Leap) (`ndev-linux`) |
 | :--- | :--- | :--- |
 | **PHP Distribution** | Precompiled binaries from `windows.php.net` | Compiles from official source via `bubblewrap` sandbox |
 | **Process Model** | Multi-worker `php-cgi.exe` pools via Nginx `upstream` | Native `php-fpm` daemons over Unix domain sockets |
 | **CLI & PATH** | Global batch shims in `%USERPROFILE%\.ndev\shims\` | Symlinks in `~/.local/bin/` |
 | **Privilege Elevation**| Win32 `ShellExecuteExW` (`runas`) only for `hosts` | `sudo` for Nginx and `/etc/hosts` |
-| **Web Server** | Portable Nginx in `%USERPROFILE%\.ndev\nginx\` | System Nginx via `apt install nginx` |
-| **Database** | Portable MariaDB in `%USERPROFILE%\.ndev\mariadb\` | System MariaDB via `apt install mariadb-server` |
-| **In-Memory Cache** | Portable Redis in `%USERPROFILE%\.ndev\redis\` | System Redis via `apt install redis-server` |
+| **Web Server** | Portable Nginx in `%USERPROFILE%\.ndev\nginx\` | System Nginx via `apt install nginx` or `zypper install nginx` |
+| **Database** | Portable MariaDB in `%USERPROFILE%\.ndev\mariadb\` | System MariaDB via `apt install mariadb-server` or `zypper install mariadb mariadb-client` |
+| **In-Memory Cache** | Portable Redis in `%USERPROFILE%\.ndev\redis\` | System Redis via `apt install redis-server` or `zypper install redis` |
 | **Email Sandbox** | Standalone prebuilt Mailpit binary | Standalone prebuilt Mailpit binary |
 | **phpMyAdmin** | Served via PHP CLI server (`http://127.0.0.1:8080`) | Served via PHP CLI server (`http://127.0.0.1:8080`) |
-| **Local SSL** | Standalone `mkcert.exe` in `shims\` | System `mkcert` package via `apt` |
+| **Local SSL** | Standalone `mkcert.exe` in `shims\` | System `mkcert` via `apt`/`zypper` or auto GitHub download |
 | **TUI Dashboard** | Asynchronous Textual TUI (`ndev ui`) | Asynchronous Textual TUI (`ndev ui`) |
 
 ---
@@ -175,6 +175,32 @@ ndev ui
 sudo apt update
 sudo apt install -y bubblewrap build-essential pkg-config nginx mkcert redis-server default-mysql-client
 mkcert -install
+
+# 2. Install ndev-stack
+pip install ndev-stack
+
+# 3. Bootstrap runtime environment and shims
+ndev setup
+export PATH="$HOME/.local/bin:$PATH"
+
+# 4. Verify installation & launch interactive dashboard
+ndev doctor
+ndev ui
+```
+
+### Linux (openSUSE Tumbleweed / Leap)
+
+```bash
+# 1. Install system build dependencies & tools
+sudo zypper refresh
+sudo zypper install -y bubblewrap gcc gcc-c++ make pkg-config nginx mariadb mariadb-client curl redis \
+    sqlite3-devel oniguruma-devel libxcrypt-devel libcurl-devel libxml2-devel libopenssl-devel \
+    libzip-devel libicu-devel libsodium-devel libpng16-devel libjpeg8-devel libwebp-devel \
+    freetype2-devel libbz2-devel gmp-devel readline-devel zlib-devel
+
+# Optional: install mkcert for local SSL (available natively in Tumbleweed or auto-installed by ndev)
+sudo zypper install -y mkcert 2>/dev/null || true
+mkcert -install 2>/dev/null || true
 
 # 2. Install ndev-stack
 pip install ndev-stack
@@ -307,6 +333,12 @@ ndev status
 ### 4. Virtual Host Management (`vhost`)
 
 Create and manage local Nginx sites mapped to `127.0.0.1`:
+
+> [!NOTE]
+> **Cross-Distro Nginx Support**: Virtual host configurations are automatically written to the native Nginx directories of your distribution:
+> * **openSUSE Tumbleweed / Leap**: `/etc/nginx/vhosts.d/<domain>.conf`
+> * **Debian / Ubuntu**: `/etc/nginx/sites-available/<domain>.conf` with symlink in `/etc/nginx/sites-enabled/`
+> * **Generic / Custom**: `/etc/nginx/conf.d/<domain>.conf`
 
 ```bash
 # Interactive wizard (auto-prompts for domain, document root, PHP version, and SSL)

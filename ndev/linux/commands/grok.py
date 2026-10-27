@@ -8,33 +8,10 @@ from ndev.common.logger import logger
 
 console = Console()
 
+from ndev.linux.runtime.nginx_helper import list_vhosts
+
 def get_vhost_info() -> list[dict]:
-    nginx_dir = Path("/etc/nginx/sites-enabled")
-    vhosts = []
-    if not nginx_dir.exists():
-        return vhosts
-        
-    for file in nginx_dir.glob("*.conf"):
-        try:
-            content = file.read_text()
-            domain = None
-            for line in content.splitlines():
-                line = line.strip()
-                if line.startswith("server_name"):
-                    parts = line.split()
-                    for p in parts[1:]:
-                        p = p.rstrip(";").strip()
-                        if p and p != "_":
-                            domain = p
-                            break
-                    if domain:
-                        break
-            if domain:
-                has_ssl = "listen 443 ssl" in content or "listen [::]:443 ssl" in content
-                vhosts.append({"domain": domain, "ssl": has_ssl})
-        except Exception:
-            pass
-    return vhosts
+    return list_vhosts()
 
 def grok_cmd():
     """Proxy local Nginx vhosts over public internet using Ngrok."""
@@ -44,7 +21,7 @@ def grok_cmd():
         
     vhosts = get_vhost_info()
     if not vhosts:
-        logger.error("No vhosts found in /etc/nginx/sites-enabled.")
+        logger.error("No virtual hosts found. Run 'ndev vhost' to configure one.")
         raise typer.Exit(code=1)
         
     console.print("\n[bold]Available VHosts[/bold]")

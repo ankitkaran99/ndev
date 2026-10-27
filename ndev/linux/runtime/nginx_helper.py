@@ -1,0 +1,482 @@
+"""
+Nginx virtual host helper for Linux (openSUSE Leap/Tumbleweed, Debian, Ubuntu, Fedora, Arch).
+Handles distro-specific vhost directories (/etc/nginx/vhosts.d vs /etc/nginx/sites-available)
+and FastCGI parameter configuration snippets.
+"""
+from __future__ import annotations
+
+import os
+import re
+import socket
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Optional, Tuple, List, Dict, Any
+from ndev.common.constants import NDEV_DIR
+from ndev.common.logger import logger
+from ndev.common.distro import is_suse, is_debian
+from ndev.common.utils import which_binary
+
+
+def is_ipv6_supported() -> bool:
+    """
+    Check if the host kernel and network stack support IPv6 socket binding.
+    Prevents 'socket() [::]:80 failed (97: Address family not supported)' errors in Nginx.
+    """
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        s.bind(("::1", 0))
+        s.close()
+        return True
+    except Exception:
+        return False
+
+
+def write_privileged_file(target: Path, content: str) -> None:
+    """
+    Write content to a file, using sudo tee if current process lacks permissions.
+    Ensures parent directories exist.
+    """
+    if os.geteuid() == 0:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        return
+
+    # Try direct unprivileged write first
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        return
+    except (PermissionError, OSError):
+        pass
+
+    # Fallback to sudo
+    subprocess.run(["sudo", "mkdir", "-p", str(target.parent)], check=True)
+    subprocess.run(
+        ["sudo", "tee", str(target)],
+        input=content,
+        text=True,
+        capture_output=True,
+        check=True
+    )
+
+
+def symlink_privileged(target: Path, link: Path) -> None:
+    """
+    Create a symbolic link, using sudo if current process lacks permissions.
+    Ensures parent directory exists and removes any existing destination link/file.
+    """
+    target_resolved = target.resolve()
+    if os.geteuid() == 0:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.unlink(missing_ok=True)
+        link.symlink_to(target_resolved)
+        return
+
+    try:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.unlink(missing_ok=True)
+        link.symlink_to(target_resolved)
+        return
+    except (PermissionError, OSError):
+        pass
+
+    subprocess.run(["sudo", "mkdir", "-p", str(link.parent)], check=True)
+    subprocess.run(["sudo", "ln", "-sf", str(target_resolved), str(link)], check=True)
+
+
+def unlink_privileged(path: Path) -> None:
+    """
+    Unlink a file or symlink, falling back to sudo if needed.
+    """
+    if not path.exists() and not path.is_symlink():
+        return
+
+    if os.geteuid() == 0:
+        path.unlink(missing_ok=True)
+        return
+
+    try:
+        path.unlink(missing_ok=True)
+        return
+    except (PermissionError, OSError):
+        pass
+
+    subprocess.run(["sudo", "rm", "-f", str(path)], check=True)
+
+
+def add_to_hosts_privileged(domain: str, ip: str = "127.0.0.1") -> None:
+    """
+    Safely append a domain mapping to /etc/hosts if not already present.
+    """
+    hosts_file = Path("/etc/hosts")
+    if not hosts_file.exists():
+        return
+
+    pattern = rf"^\s*{re.escape(ip)}\s+.*\b{re.escape(domain)}\b"
+    try:
+        content = hosts_file.read_text(encoding="utf-8", errors="ignore")
+        for line in content.splitlines():
+            if re.match(pattern, line):
+                return
+    except Exception:
+        pass
+
+    line_to_add = f"\n{ip} {domain}\n"
+    if os.geteuid() == 0:
+        try:
+            with hosts_file.open("a", encoding="utf-8") as f:
+                f.write(line_to_add)
+            return
+        except Exception as e:
+            logger.warning(f"Could not write to /etc/hosts: {e}")
+            return
+
+    try:
+        with hosts_file.open("a", encoding="utf-8") as f:
+            f.write(line_to_add)
+        return
+    except (PermissionError, OSError):
+        pass
+
+    try:
+        subprocess.run(
+            ["sudo", "tee", "-a", str(hosts_file)],
+            input=line_to_add,
+            text=True,
+            capture_output=True,
+            check=True
+        )
+    except Exception as e:
+        logger.warning(f"Could not update /etc/hosts via sudo: {e}")
+
+
+def remove_from_hosts_privileged(domain: str) -> None:
+    """
+    Remove domain entry from /etc/hosts safely.
+    """
+    hosts_file = Path("/etc/hosts")
+    if not hosts_file.exists():
+        return
+
+    try:
+        content = hosts_file.read_text(encoding="utf-8", errors="ignore")
+        lines = content.splitlines()
+        new_lines = []
+        modified = False
+        for line in lines:
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[0] in ["127.0.0.1", "::1"]:
+                hosts = [h for h in parts[1:] if h.lower() != domain.lower()]
+                if len(hosts) != len(parts[1:]):
+                    modified = True
+                    if hosts:
+                        new_lines.append(f"{parts[0]} {' '.join(hosts)}")
+                    continue
+            new_lines.append(line)
+
+        if modified:
+            new_content = "\n".join(new_lines) + "\n"
+            write_privileged_file(hosts_file, new_content)
+    except Exception as e:
+        logger.warning(f"Could not remove {domain} from /etc/hosts: {e}")
+
+
+def get_nginx_vhost_dirs() -> Tuple[Path, Optional[Path]]:
+    """
+    Determine the primary vhost configuration directory and optional symlink directory.
+    Returns (conf_dir, symlink_dir).
+    If symlink_dir is not None, configs are saved in conf_dir and symlinked into symlink_dir.
+    """
+    vhosts_d = Path("/etc/nginx/vhosts.d")
+    sites_available = Path("/etc/nginx/sites-available")
+    sites_enabled = Path("/etc/nginx/sites-enabled")
+    conf_d = Path("/etc/nginx/conf.d")
+
+    # 1. Debian/Ubuntu standard is always sites-available + sites-enabled
+    if is_debian():
+        return sites_available, sites_enabled
+
+    # 2. If sites-available or sites-enabled already exists on host
+    if sites_available.exists() or sites_enabled.exists():
+        return sites_available, sites_enabled
+
+    # 3. openSUSE Leap/Tumbleweed vhosts.d if existing
+    if vhosts_d.exists():
+        return vhosts_d, None
+
+    # 4. openSUSE default when directory not yet created
+    if is_suse():
+        return vhosts_d, None
+
+    # 5. RedHat/Fedora/CentOS/Arch/Alpine conf.d if existing
+    if conf_d.exists():
+        return conf_d, None
+
+    # 6. General /etc/nginx fallback
+    if Path("/etc/nginx").exists():
+        return sites_available, sites_enabled
+
+    # 7. Fallback to ~/.ndev/nginx/conf/ndev-vhosts
+    fallback = NDEV_DIR / "nginx" / "conf" / "ndev-vhosts"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback, None
+
+
+def ensure_nginx_sites_enabled_included() -> None:
+    """
+    Ensure Nginx includes virtual hosts from /etc/nginx/sites-enabled.
+    If /etc/nginx/nginx.conf already includes sites-enabled, no change is made.
+    Otherwise, a bridge config is placed in /etc/nginx/conf.d/ndev_sites_enabled.conf.
+    """
+    nginx_conf = Path("/etc/nginx/nginx.conf")
+    if nginx_conf.exists():
+        try:
+            content = nginx_conf.read_text(encoding="utf-8", errors="ignore")
+            if "sites-enabled" in content:
+                return
+        except Exception:
+            pass
+
+    bridge_conf = Path("/etc/nginx/conf.d/ndev_sites_enabled.conf")
+    bridge_content = (
+        "# Managed by ndev: bridge to load Debian-style sites-enabled virtual hosts\n"
+        "include /etc/nginx/sites-enabled/*;\n"
+    )
+    try:
+        if not bridge_conf.exists() or bridge_conf.read_text(encoding="utf-8", errors="ignore") != bridge_content:
+            write_privileged_file(bridge_conf, bridge_content)
+    except Exception as e:
+        logger.debug(f"Could not create sites-enabled bridge configuration: {e}")
+
+
+def get_vhost_search_dirs() -> List[Path]:
+    """
+    Return all directories that may contain Nginx virtual host configurations on Linux.
+    """
+    candidates = [
+        Path("/etc/nginx/vhosts.d"),
+        Path("/etc/nginx/sites-available"),
+        Path("/etc/nginx/sites-enabled"),
+        Path("/etc/nginx/conf.d"),
+        NDEV_DIR / "vhosts",
+        NDEV_DIR / "nginx" / "conf" / "ndev-vhosts",
+    ]
+    return [d for d in candidates if d.exists()]
+
+
+def get_fastcgi_snippet(selected_sock: Path | str) -> str:
+    """
+    Generate FastCGI block for PHP handling.
+    Uses Debian's snippets/fastcgi-php.conf if present, otherwise uses
+    openSUSE/standard fastcgi.conf (or fastcgi_params with SCRIPT_FILENAME).
+    """
+    sock_str = str(selected_sock)
+
+    if Path("/etc/nginx/snippets/fastcgi-php.conf").exists():
+        return f"""    location ~ \\.php$ {{
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:{sock_str};
+    }}"""
+
+    if Path("/etc/nginx/fastcgi.conf").exists():
+        return f"""    location ~ \\.php$ {{
+        fastcgi_split_path_info ^(.+?\\.php)(/.*)$;
+        try_files $fastcgi_script_name =404;
+        set $path_info $fastcgi_path_info;
+        fastcgi_param PATH_INFO $path_info;
+        fastcgi_index index.php;
+        include fastcgi.conf;
+        fastcgi_pass unix:{sock_str};
+    }}"""
+
+    return f"""    location ~ \\.php$ {{
+        fastcgi_split_path_info ^(.+?\\.php)(/.*)$;
+        try_files $fastcgi_script_name =404;
+        set $path_info $fastcgi_path_info;
+        fastcgi_param PATH_INFO $path_info;
+        fastcgi_index index.php;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_pass unix:{sock_str};
+    }}"""
+
+
+def generate_vhost_config(
+    domain: str,
+    root: str,
+    selected_sock: Path | str,
+    ssl: bool = False,
+    cert_path: Optional[Path | str] = None,
+    key_path: Optional[Path | str] = None,
+) -> str:
+    """
+    Generate complete Nginx server block configuration string.
+    Only includes IPv6 listen directives if IPv6 is supported on the host.
+    """
+    fcgi_block = get_fastcgi_snippet(selected_sock)
+    ipv6 = is_ipv6_supported()
+
+    listen_http = "    listen 80;\n    listen [::]:80;\n" if ipv6 else "    listen 80;\n"
+    listen_https = "    listen 443 ssl;\n    listen [::]:443 ssl;\n" if ipv6 else "    listen 443 ssl;\n"
+
+    if ssl:
+        return f"""server {{
+{listen_http.rstrip()}
+    server_name {domain};
+    return 301 https://$host$request_uri;
+}}
+
+server {{
+{listen_https.rstrip()}
+
+    server_name {domain};
+
+    ssl_certificate {cert_path};
+    ssl_certificate_key {key_path};
+
+    root {root};
+    index index.php index.html index.htm;
+
+    access_log /var/log/nginx/{domain}.access.log;
+    error_log  /var/log/nginx/{domain}.error.log;
+
+    location / {{
+        try_files $uri $uri/ /index.php?$query_string;
+    }}
+
+{fcgi_block}
+
+    location ~ /\\.ht {{
+        deny all;
+    }}
+}}
+"""
+
+    return f"""server {{
+{listen_http.rstrip()}
+
+    server_name {domain};
+
+    root {root};
+    index index.php index.html index.htm;
+
+    access_log /var/log/nginx/{domain}.access.log;
+    error_log  /var/log/nginx/{domain}.error.log;
+
+    location / {{
+        try_files $uri $uri/ /index.php?$query_string;
+    }}
+
+{fcgi_block}
+
+    location ~ /\\.ht {{
+        deny all;
+    }}
+}}
+"""
+
+
+def reload_nginx() -> bool:
+    """
+    Reload Nginx configuration safely using available init system or nginx CLI.
+    """
+    cmd = None
+    if shutil.which("systemctl"):
+        cmd = ["systemctl", "reload", "nginx"]
+    elif shutil.which("service"):
+        cmd = ["service", "nginx", "reload"]
+    else:
+        nginx_bin = which_binary("nginx") or shutil.which("nginx")
+        if nginx_bin:
+            cmd = [nginx_bin, "-s", "reload"]
+
+    if not cmd:
+        return False
+
+    if os.geteuid() != 0:
+        cmd = ["sudo"] + cmd
+
+    try:
+        res = subprocess.run(cmd, capture_output=True, timeout=10)
+        return res.returncode == 0
+    except Exception as e:
+        logger.warning(f"Could not reload Nginx: {e}")
+        return False
+
+
+def list_vhosts() -> List[Dict[str, Any]]:
+    """List all configured virtual hosts across all searched Nginx config directories."""
+    vhosts = []
+    seen_domains = set()
+    for sdir in get_vhost_search_dirs():
+        for conf in sorted(sdir.glob("*.conf")):
+            if conf.name.startswith("_"):
+                continue
+            try:
+                content = conf.read_text(encoding="utf-8", errors="ignore")
+                sn_match = re.search(r"server_name\s+([^;]+);", content)
+                domain = sn_match.group(1).split()[0] if sn_match else conf.stem
+                if domain == "_" or domain in seen_domains:
+                    continue
+                seen_domains.add(domain)
+
+                root_match = re.search(r"root\s+([^;]+);", content)
+                docroot = root_match.group(1).strip().strip('"').strip("'") if root_match else "-"
+
+                fcgi_match = re.search(r"fastcgi_pass\s+unix:([^;]+);", content)
+                if not fcgi_match:
+                    fcgi_match = re.search(r"fastcgi_pass\s+([^;]+);", content)
+                php_target = fcgi_match.group(1) if fcgi_match else "Default"
+
+                has_ssl = "ssl_certificate" in content or "listen 443" in content or "listen [::]:443" in content
+                vhosts.append({
+                    "domain": domain,
+                    "root": docroot,
+                    "php": php_target,
+                    "ssl": has_ssl,
+                    "conf": str(conf),
+                })
+            except Exception:
+                pass
+    return sorted(vhosts, key=lambda x: x["domain"])
+
+
+def get_vhost(domain: str) -> Optional[Dict[str, Any]]:
+    """Get metadata for a specific virtual host domain."""
+    clean_domain = re.sub(r"^https?://", "", domain.strip().lower()).rstrip("/")
+    for v in list_vhosts():
+        if v["domain"].lower() == clean_domain:
+            return v
+    return None
+
+
+def remove_vhost(domain: str) -> bool:
+    """Remove vhost configuration file(s), symlinks, and /etc/hosts entry."""
+    clean_domain = re.sub(r"^https?://", "", domain.strip().lower()).rstrip("/")
+    removed = False
+    for sdir in get_vhost_search_dirs():
+        conf_file = sdir / f"{clean_domain}.conf"
+        if conf_file.exists() or conf_file.is_symlink():
+            try:
+                unlink_privileged(conf_file)
+                removed = True
+            except Exception as e:
+                logger.warning(f"Could not remove {conf_file}: {e}")
+
+    # Remove optional certificates
+    for cert_ext in [".crt", ".key"]:
+        cfile = NDEV_DIR / "certs" / f"{clean_domain}{cert_ext}"
+        if cfile.exists():
+            try:
+                cfile.unlink()
+            except Exception:
+                pass
+
+    # Remove from /etc/hosts
+    remove_from_hosts_privileged(clean_domain)
+
+    # Reload nginx
+    reload_nginx()
+
+    return removed
