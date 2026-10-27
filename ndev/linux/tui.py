@@ -248,13 +248,53 @@ def _pick_directory_os(initial_path: Optional[str] = None) -> Optional[str]:
     return None
 
 
+class SudoPasswordModal(ModalScreen[Optional[str]]):
+    """Modal dialog to prompt for administrator (sudo) password when needed."""
+
+    def __init__(self, action_name: str = "This operation") -> None:
+        super().__init__()
+        self.action_name = action_name
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="modal-dialog"):
+            yield Label("🔐 Administrator Authentication", id="modal-title")
+            yield Label(f"{self.action_name} requires administrator privileges.", classes="modal-label")
+            yield Label("Enter your sudo password:", classes="modal-label")
+            yield Input(password=True, placeholder="Password", id="input-sudo-pass", classes="modal-input")
+            with Horizontal(id="modal-buttons"):
+                yield Button("Authenticate", variant="primary", id="btn-auth-confirm")
+                yield Button("Cancel", variant="default", id="btn-auth-cancel")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.query_one("#btn-auth-confirm", Button).press()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn-auth-confirm":
+            pwd_input = self.query_one("#input-sudo-pass", Input)
+            pwd = pwd_input.value
+            if not pwd:
+                self.notify("Password is required.", severity="error")
+                pwd_input.focus()
+                return
+            from ndev.linux.runtime.nginx_helper import validate_sudo_password
+            if not validate_sudo_password(pwd):
+                self.notify("Incorrect administrator password. Please try again.", severity="error")
+                pwd_input.value = ""
+                pwd_input.focus()
+                return
+            self.dismiss(pwd)
+        else:
+            self.dismiss(None)
+
+
 class CreateVhostModal(ModalScreen[Optional[dict]]):
     """Modal dialog to create a new virtual host with local SSL on Linux."""
 
-    def __init__(self, installed_phps: list[str], default_php: Optional[str] = None) -> None:
+    def __init__(self, installed_phps: list[str], default_php: Optional[str] = None, needs_sudo: bool = False) -> None:
         super().__init__()
         self.installed_phps = installed_phps
         self.default_php = default_php or (installed_phps[0] if installed_phps else "8.4")
+        self.needs_sudo = needs_sudo
         self._user_edited_root = False
 
     def compose(self) -> ComposeResult:
@@ -273,9 +313,22 @@ class CreateVhostModal(ModalScreen[Optional[dict]]):
             yield Label("PHP Version:", classes="modal-label")
             yield Select(php_options, value=initial_php, id="select-vhost-php", classes="modal-input")
             yield Checkbox("Enable Local SSL (HTTPS with mkcert)", value=True, id="chk-vhost-ssl")
+
+            if self.needs_sudo:
+                yield Label("🔐 Administrator (sudo) Password:", classes="modal-label")
+                yield Input(
+                    placeholder="Enter sudo password for /etc/nginx & /etc/hosts",
+                    password=True,
+                    id="input-vhost-password",
+                    classes="modal-input"
+                )
+
             with Horizontal(id="modal-buttons"):
                 yield Button("Create VHost", variant="success", id="btn-modal-create")
                 yield Button("Cancel", variant="default", id="btn-modal-cancel")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.query_one("#btn-modal-create", Button).press()
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "input-vhost-domain":
@@ -318,11 +371,27 @@ class CreateVhostModal(ModalScreen[Optional[dict]]):
                 self.notify("Document root directory is required.", severity="error")
                 return
 
+            password = None
+            if self.needs_sudo:
+                pwd_input = self.query_one("#input-vhost-password", Input)
+                password = pwd_input.value
+                if not password:
+                    self.notify("Administrator (sudo) password is required.", severity="error")
+                    pwd_input.focus()
+                    return
+                from ndev.linux.runtime.nginx_helper import validate_sudo_password
+                if not validate_sudo_password(password):
+                    self.notify("Incorrect administrator password. Please try again.", severity="error")
+                    pwd_input.value = ""
+                    pwd_input.focus()
+                    return
+
             self.dismiss({
                 "domain": domain,
                 "root": root,
                 "php": php_ver,
                 "ssl": bool(ssl),
+                "password": password,
             })
         else:
             self.dismiss(None)
@@ -443,6 +512,16 @@ class NdevDashboard(App):
         self._updating_selects = False
         self._available_logs: Dict[str, Path] = {}
         self._selected_service_key: Optional[str] = None
+        self._sudo_password: Optional[str] = None
+
+    def _needs_sudo(self) -> bool:
+        """Check if elevated privileges are needed and require a password prompt."""
+        from ndev.linux.runtime.nginx_helper import check_sudo_needs_password, validate_sudo_password
+        if not check_sudo_needs_password():
+            return False
+        if self._sudo_password and validate_sudo_password(self._sudo_password):
+            return False
+        return True
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -959,18 +1038,25 @@ class NdevDashboard(App):
     async def action_reload_nginx(self) -> None:
         """Reload Nginx configuration."""
         self.log_message("[bold blue]Reloading Nginx configuration...[/bold blue]")
-        try:
-            def _reload():
-                if shutil.which("systemctl"):
-                    subprocess.run(["sudo", "systemctl", "reload", "nginx"], check=True)
-                else:
-                    subprocess.run(["sudo", "service", "nginx", "reload"], check=True)
-            await asyncio.to_thread(_reload)
-            self.log_message("[bold green]✓ Nginx configuration reloaded successfully.[/bold green]")
-            self.notify("Nginx reloaded.", severity="information")
-        except Exception as e:
-            self.log_message(f"[bold red]✗ Failed to reload Nginx: {e}[/bold red]")
-            self.notify(f"Nginx reload failed: {e}", severity="error")
+
+        def _do_reload(pwd: Optional[str] = None) -> None:
+            from ndev.linux.runtime.nginx_helper import reload_nginx
+            ok = reload_nginx(password=pwd or self._sudo_password)
+            if ok:
+                self.log_message("[bold green]✓ Nginx configuration reloaded successfully.[/bold green]")
+                self.notify("Nginx reloaded.", severity="information")
+            else:
+                self.log_message("[bold red]✗ Failed to reload Nginx.[/bold red]")
+                self.notify("Nginx reload failed.", severity="error")
+
+        if self._needs_sudo():
+            def _on_pwd(pwd: Optional[str]) -> None:
+                if pwd:
+                    self._sudo_password = pwd
+                    asyncio.create_task(asyncio.to_thread(_do_reload, pwd))
+            self.push_screen(SudoPasswordModal("Reloading Nginx"), _on_pwd)
+        else:
+            await asyncio.to_thread(_do_reload, self._sudo_password)
 
     @work(exclusive=True)
     async def action_check_upgrades(self) -> None:
@@ -1098,12 +1184,15 @@ class NdevDashboard(App):
 
         def _on_modal_result(res: Optional[dict]) -> None:
             if res:
-                self._create_vhost_worker(res["domain"], res["root"], res["php"], res["ssl"])
+                pwd = res.get("password") or self._sudo_password
+                if pwd:
+                    self._sudo_password = pwd
+                self._create_vhost_worker(res["domain"], res["root"], res["php"], res["ssl"], password=pwd)
 
-        self.push_screen(CreateVhostModal(installed, curr), _on_modal_result)
+        self.push_screen(CreateVhostModal(installed, curr, needs_sudo=self._needs_sudo()), _on_modal_result)
 
     @work(exclusive=True)
-    async def _create_vhost_worker(self, domain: str, root: str, php_ver: str, ssl: bool) -> None:
+    async def _create_vhost_worker(self, domain: str, root: str, php_ver: str, ssl: bool, password: Optional[str] = None) -> None:
         self.query_one(TabbedContent).active = "tab-logs"
         self.log_message(f"[bold blue]Creating virtual host '{domain}' (PHP {php_ver}, SSL={ssl})...[/bold blue]")
         self.notify(f"Creating vhost {domain}...", severity="information")
@@ -1122,7 +1211,7 @@ class NdevDashboard(App):
 
             vhost_dir, enabled_dir = get_nginx_vhost_dirs()
             if enabled_dir:
-                ensure_nginx_sites_enabled_included()
+                ensure_nginx_sites_enabled_included(password=password)
 
             conf_file = vhost_dir / f"{domain}.conf"
 
@@ -1142,16 +1231,16 @@ class NdevDashboard(App):
                 cert_path=cert_path,
                 key_path=key_path,
             )
-            write_privileged_file(conf_file, tpl)
+            write_privileged_file(conf_file, tpl, password=password)
             if enabled_dir and enabled_dir != vhost_dir:
                 link = enabled_dir / f"{domain}.conf"
-                symlink_privileged(conf_file, link)
+                symlink_privileged(conf_file, link, password=password)
 
             # Add /etc/hosts entry
-            add_to_hosts_privileged(domain)
+            add_to_hosts_privileged(domain, password=password)
 
             # Reload Nginx
-            reload_nginx()
+            reload_nginx(password=password)
             return str(conf_file)
 
         try:
@@ -1177,21 +1266,32 @@ class NdevDashboard(App):
         row_key = vhost_table.coordinate_to_cell_key((vhost_table.cursor_row, 0)).row_key
         domain = str(row_key.value)
 
+        def _do_delete(pwd: Optional[str] = None) -> None:
+            if pwd:
+                self._sudo_password = pwd
+            self._delete_vhost_worker(domain, password=pwd or self._sudo_password)
+
         def _on_confirm(confirmed: bool) -> None:
             if confirmed:
-                self._delete_vhost_worker(domain)
+                if self._needs_sudo():
+                    self.push_screen(
+                        SudoPasswordModal(f"Deleting virtual host '{domain}'"),
+                        lambda pwd: _do_delete(pwd) if pwd else None
+                    )
+                else:
+                    _do_delete(self._sudo_password)
 
         msg = f"Are you sure you want to delete virtual host '{domain}'?\n\nThis will remove its Nginx configuration, SSL certificates, and hosts entry."
         self.push_screen(ConfirmActionModal("Delete Virtual Host", msg, confirm_label="Delete VHost", variant="error"), _on_confirm)
 
     @work(exclusive=True)
-    async def _delete_vhost_worker(self, domain: str) -> None:
+    async def _delete_vhost_worker(self, domain: str, password: Optional[str] = None) -> None:
         self.log_message(f"[bold yellow]Deleting virtual host '{domain}'...[/bold yellow]")
         self.notify(f"Deleting vhost {domain}...", severity="information")
 
         def _do() -> None:
             from ndev.linux.runtime.nginx_helper import remove_vhost
-            remove_vhost(domain)
+            remove_vhost(domain, password=password)
 
         try:
             await asyncio.to_thread(_do)
@@ -1199,6 +1299,8 @@ class NdevDashboard(App):
             self.notify(f"Virtual host {domain} deleted.", severity="information")
             self._refresh_all_data(full_rebuild=True)
         except Exception as e:
+            self.log_message(f"[bold red]✗ Failed to delete virtual host {domain}: {e}[/bold red]")
+            self.notify(f"Delete failed: {e}", severity="error")
             self.log_message(f"[bold red]✗ Failed to delete virtual host {domain}: {e}[/bold red]")
             self.notify(f"Delete failed: {e}", severity="error")
 

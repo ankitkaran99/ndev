@@ -32,7 +32,41 @@ def is_ipv6_supported() -> bool:
         return False
 
 
-def write_privileged_file(target: Path, content: str) -> None:
+def validate_sudo_password(password: str) -> bool:
+    """
+    Validate sudo password using 'sudo -v -S' and refresh sudo credential timestamp.
+    Returns True if password is valid, False otherwise.
+    """
+    if not password:
+        return False
+    try:
+        proc = subprocess.run(
+            ["sudo", "-v", "-S"],
+            input=f"{password}\n",
+            text=True,
+            capture_output=True,
+            timeout=5
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def check_sudo_needs_password() -> bool:
+    """
+    Check if sudo commands currently require a password prompt.
+    Returns True if sudo requires password, False if root or timestamp is active.
+    """
+    if os.geteuid() == 0:
+        return False
+    try:
+        res = subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=3)
+        return res.returncode != 0
+    except Exception:
+        return True
+
+
+def write_privileged_file(target: Path, content: str, password: Optional[str] = None) -> None:
     """
     Write content to a file, using sudo tee if current process lacks permissions.
     Ensures parent directories exist.
@@ -50,10 +84,14 @@ def write_privileged_file(target: Path, content: str) -> None:
     except (PermissionError, OSError):
         pass
 
-    # Fallback to sudo
-    subprocess.run(["sudo", "mkdir", "-p", str(target.parent)], check=True)
+    # If password supplied, ensure sudo credential timestamp is active
+    if password:
+        validate_sudo_password(password)
+
+    # Fallback to non-interactive sudo
+    subprocess.run(["sudo", "-n", "mkdir", "-p", str(target.parent)], check=True)
     subprocess.run(
-        ["sudo", "tee", str(target)],
+        ["sudo", "-n", "tee", str(target)],
         input=content,
         text=True,
         capture_output=True,
@@ -61,7 +99,7 @@ def write_privileged_file(target: Path, content: str) -> None:
     )
 
 
-def symlink_privileged(target: Path, link: Path) -> None:
+def symlink_privileged(target: Path, link: Path, password: Optional[str] = None) -> None:
     """
     Create a symbolic link, using sudo if current process lacks permissions.
     Ensures parent directory exists and removes any existing destination link/file.
@@ -81,11 +119,14 @@ def symlink_privileged(target: Path, link: Path) -> None:
     except (PermissionError, OSError):
         pass
 
-    subprocess.run(["sudo", "mkdir", "-p", str(link.parent)], check=True)
-    subprocess.run(["sudo", "ln", "-sf", str(target_resolved), str(link)], check=True)
+    if password:
+        validate_sudo_password(password)
+
+    subprocess.run(["sudo", "-n", "mkdir", "-p", str(link.parent)], check=True)
+    subprocess.run(["sudo", "-n", "ln", "-sf", str(target_resolved), str(link)], check=True)
 
 
-def unlink_privileged(path: Path) -> None:
+def unlink_privileged(path: Path, password: Optional[str] = None) -> None:
     """
     Unlink a file or symlink, falling back to sudo if needed.
     """
@@ -102,10 +143,13 @@ def unlink_privileged(path: Path) -> None:
     except (PermissionError, OSError):
         pass
 
-    subprocess.run(["sudo", "rm", "-f", str(path)], check=True)
+    if password:
+        validate_sudo_password(password)
+
+    subprocess.run(["sudo", "-n", "rm", "-f", str(path)], check=True)
 
 
-def add_to_hosts_privileged(domain: str, ip: str = "127.0.0.1") -> None:
+def add_to_hosts_privileged(domain: str, ip: str = "127.0.0.1", password: Optional[str] = None) -> None:
     """
     Safely append a domain mapping to /etc/hosts if not already present.
     """
@@ -139,9 +183,12 @@ def add_to_hosts_privileged(domain: str, ip: str = "127.0.0.1") -> None:
     except (PermissionError, OSError):
         pass
 
+    if password:
+        validate_sudo_password(password)
+
     try:
         subprocess.run(
-            ["sudo", "tee", "-a", str(hosts_file)],
+            ["sudo", "-n", "tee", "-a", str(hosts_file)],
             input=line_to_add,
             text=True,
             capture_output=True,
@@ -151,7 +198,7 @@ def add_to_hosts_privileged(domain: str, ip: str = "127.0.0.1") -> None:
         logger.warning(f"Could not update /etc/hosts via sudo: {e}")
 
 
-def remove_from_hosts_privileged(domain: str) -> None:
+def remove_from_hosts_privileged(domain: str, password: Optional[str] = None) -> None:
     """
     Remove domain entry from /etc/hosts safely.
     """
@@ -177,7 +224,7 @@ def remove_from_hosts_privileged(domain: str) -> None:
 
         if modified:
             new_content = "\n".join(new_lines) + "\n"
-            write_privileged_file(hosts_file, new_content)
+            write_privileged_file(hosts_file, new_content, password=password)
     except Exception as e:
         logger.warning(f"Could not remove {domain} from /etc/hosts: {e}")
 
@@ -223,7 +270,7 @@ def get_nginx_vhost_dirs() -> Tuple[Path, Optional[Path]]:
     return fallback, None
 
 
-def ensure_nginx_sites_enabled_included() -> None:
+def ensure_nginx_sites_enabled_included(password: Optional[str] = None) -> None:
     """
     Ensure Nginx includes virtual hosts from /etc/nginx/sites-enabled.
     If /etc/nginx/nginx.conf already includes sites-enabled, no change is made.
@@ -245,7 +292,7 @@ def ensure_nginx_sites_enabled_included() -> None:
     )
     try:
         if not bridge_conf.exists() or bridge_conf.read_text(encoding="utf-8", errors="ignore") != bridge_content:
-            write_privileged_file(bridge_conf, bridge_content)
+            write_privileged_file(bridge_conf, bridge_content, password=password)
     except Exception as e:
         logger.debug(f"Could not create sites-enabled bridge configuration: {e}")
 
@@ -377,7 +424,7 @@ server {{
 """
 
 
-def reload_nginx() -> bool:
+def reload_nginx(password: Optional[str] = None) -> bool:
     """
     Reload Nginx configuration safely using available init system or nginx CLI.
     """
@@ -395,7 +442,9 @@ def reload_nginx() -> bool:
         return False
 
     if os.geteuid() != 0:
-        cmd = ["sudo"] + cmd
+        if password:
+            validate_sudo_password(password)
+        cmd = ["sudo", "-n"] + cmd
 
     try:
         res = subprocess.run(cmd, capture_output=True, timeout=10)
@@ -451,7 +500,7 @@ def get_vhost(domain: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def remove_vhost(domain: str) -> bool:
+def remove_vhost(domain: str, password: Optional[str] = None) -> bool:
     """Remove vhost configuration file(s), symlinks, and /etc/hosts entry."""
     clean_domain = re.sub(r"^https?://", "", domain.strip().lower()).rstrip("/")
     removed = False
@@ -459,7 +508,7 @@ def remove_vhost(domain: str) -> bool:
         conf_file = sdir / f"{clean_domain}.conf"
         if conf_file.exists() or conf_file.is_symlink():
             try:
-                unlink_privileged(conf_file)
+                unlink_privileged(conf_file, password=password)
                 removed = True
             except Exception as e:
                 logger.warning(f"Could not remove {conf_file}: {e}")
@@ -474,9 +523,9 @@ def remove_vhost(domain: str) -> bool:
                 pass
 
     # Remove from /etc/hosts
-    remove_from_hosts_privileged(clean_domain)
+    remove_from_hosts_privileged(clean_domain, password=password)
 
     # Reload nginx
-    reload_nginx()
+    reload_nginx(password=password)
 
     return removed

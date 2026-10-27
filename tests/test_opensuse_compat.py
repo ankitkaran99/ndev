@@ -233,6 +233,28 @@ class TestNginxHelper(unittest.TestCase):
             self.assertFalse(link_target.exists())
             self.assertFalse(link_target.is_symlink())
 
+    def test_validate_sudo_password(self):
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = unittest.mock.MagicMock(returncode=0)
+            self.assertTrue(nginx_helper.validate_sudo_password("valid_pwd"))
+
+            mock_run.return_value = unittest.mock.MagicMock(returncode=1)
+            self.assertFalse(nginx_helper.validate_sudo_password("invalid_pwd"))
+
+            self.assertFalse(nginx_helper.validate_sudo_password(""))
+
+    def test_check_sudo_needs_password(self):
+        with patch("os.geteuid", return_value=0):
+            self.assertFalse(nginx_helper.check_sudo_needs_password())
+
+        with patch("os.geteuid", return_value=1000):
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = unittest.mock.MagicMock(returncode=0)
+                self.assertFalse(nginx_helper.check_sudo_needs_password())
+
+                mock_run.return_value = unittest.mock.MagicMock(returncode=1)
+                self.assertTrue(nginx_helper.check_sudo_needs_password())
+
     def test_fastcgi_snippet_opensuse(self):
         with patch.object(Path, "exists", autospec=True) as mock_exists:
             def side_effect_exists(p):
