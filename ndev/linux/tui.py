@@ -361,7 +361,7 @@ class CreateVhostModal(ModalScreen[Optional[dict]]):
             if not root and domain:
                 root = str(Path.home() / "Sites" / domain)
             php_val = self.query_one("#select-vhost-php", Select).value
-            php_ver = str(php_val) if (php_val is not None and php_val != Select.BLANK) else self.default_php
+            php_ver = str(php_val) if (php_val is not None and php_val != Select.BLANK and php_val != getattr(Select, "NULL", None)) else self.default_php
             ssl = self.query_one("#chk-vhost-ssl", Checkbox).value
 
             if not domain:
@@ -474,7 +474,7 @@ class InstallPhpModal(ModalScreen[Optional[dict]]):
         if event.button.id == "btn-modal-install":
             custom = self.query_one("#input-custom-ver", Input).value.strip()
             sel_val = self.query_one("#select-php-ver", Select).value
-            selected = str(sel_val) if (sel_val is not None and sel_val != Select.BLANK) else "8.4.25"
+            selected = str(sel_val) if (sel_val is not None and sel_val != Select.BLANK and sel_val != getattr(Select, "NULL", None)) else "8.4.25"
             version = custom if custom else selected
 
             self.dismiss({
@@ -1430,19 +1430,22 @@ class NdevDashboard(App):
             self.log_message(f"[bold red]✗ Failed to install {key}: {e}[/bold red]")
             self.notify(f"Installation failed: {e}", severity="error")
 
-    @work(exclusive=True)
-    async def on_select_changed(self, event: Select.Changed) -> None:
+    def on_select_changed(self, event: Select.Changed) -> None:
         """Handle PHP version switcher or log selector dropdown changes."""
         if self._updating_selects:
             return
 
-        if event.select.id == "select-php-version" and event.value != Select.BLANK:
-            target_version = str(event.value)
-            curr = CURRENT_LINK.resolve().name if (CURRENT_LINK.exists() or CURRENT_LINK.is_symlink()) else None
-            if target_version != curr:
-                await self._switch_php_version(target_version)
+        val = event.value
+        if val in (Select.BLANK, getattr(Select, "NULL", None), None) or not isinstance(val, str):
+            return
 
-        elif event.select.id == "select-log-file" and event.value != Select.BLANK:
+        if event.select.id == "select-php-version":
+            target_version = val.strip()
+            curr = CURRENT_LINK.resolve().name if (CURRENT_LINK.exists() or CURRENT_LINK.is_symlink()) else None
+            if target_version and target_version != curr and (PHP_DIR / target_version).exists():
+                self._switch_php_version(target_version)
+
+        elif event.select.id == "select-log-file":
             self._handle_tail_log()
 
     def _handle_tail_log(self) -> None:
@@ -1450,7 +1453,7 @@ class NdevDashboard(App):
         self.query_one(TabbedContent).active = "tab-logs"
         log_select = self.query_one("#select-log-file", Select)
         log_name = log_select.value
-        if not log_name or log_name == Select.BLANK:
+        if not log_name or log_name in (Select.BLANK, getattr(Select, "NULL", None)):
             if self._available_logs:
                 first_key = sorted(self._available_logs.keys())[0]
                 self._updating_selects = True

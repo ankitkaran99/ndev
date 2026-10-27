@@ -443,5 +443,43 @@ class TestPhpDevelPackagesAndBuilder(unittest.TestCase):
             self.assertEqual(resolve_installed_version("7.4"), "7.4")
 
 
+class TestTuiSelectEventHandling(unittest.TestCase):
+    def test_on_select_changed_handles_null_and_blank(self):
+        from ndev.linux.tui import NdevDashboard
+        from textual.widgets import Select
+
+        app = NdevDashboard()
+        app._switch_php_version = MagicMock()
+
+        # Mock Select.Changed with Select.NULL
+        mock_event_null = MagicMock()
+        mock_event_null.select.id = "select-php-version"
+        mock_event_null.value = getattr(Select, "NULL", None)
+
+        app.on_select_changed(mock_event_null)
+        app._switch_php_version.assert_not_called()
+
+        # Mock Select.Changed with Select.BLANK
+        mock_event_blank = MagicMock()
+        mock_event_blank.select.id = "select-php-version"
+        mock_event_blank.value = Select.BLANK
+
+        app.on_select_changed(mock_event_blank)
+        app._switch_php_version.assert_not_called()
+
+        # Mock Select.Changed with valid version
+        mock_event_valid = MagicMock()
+        mock_event_valid.select.id = "select-php-version"
+        mock_event_valid.value = "8.4.27"
+
+        with patch("ndev.linux.tui.PHP_DIR") as mock_php_dir:
+            mock_php_dir.__truediv__.return_value.exists.return_value = True
+            with patch("ndev.linux.tui.CURRENT_LINK") as mock_link:
+                mock_link.resolve.return_value.name = "8.2.35"
+                mock_link.exists.return_value = True
+                app.on_select_changed(mock_event_valid)
+                app._switch_php_version.assert_called_once_with("8.4.27")
+
+
 if __name__ == "__main__":
     unittest.main()
