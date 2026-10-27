@@ -426,13 +426,24 @@ server {{
 
 def reload_nginx(password: Optional[str] = None) -> bool:
     """
-    Reload Nginx configuration safely using available init system or nginx CLI.
+    Reload Nginx configuration if active, or start Nginx if stopped.
     """
+    if os.geteuid() != 0 and password:
+        validate_sudo_password(password)
+
     cmd = None
     if shutil.which("systemctl"):
-        cmd = ["systemctl", "reload", "nginx"]
+        res = subprocess.run(["systemctl", "is-active", "--quiet", "nginx"])
+        if res.returncode == 0:
+            cmd = ["systemctl", "reload", "nginx"]
+        else:
+            cmd = ["systemctl", "start", "nginx"]
     elif shutil.which("service"):
-        cmd = ["service", "nginx", "reload"]
+        res = subprocess.run(["service", "nginx", "status"], capture_output=True)
+        if res.returncode == 0:
+            cmd = ["service", "nginx", "reload"]
+        else:
+            cmd = ["service", "nginx", "start"]
     else:
         nginx_bin = which_binary("nginx") or shutil.which("nginx")
         if nginx_bin:
@@ -442,16 +453,86 @@ def reload_nginx(password: Optional[str] = None) -> bool:
         return False
 
     if os.geteuid() != 0:
-        if password:
-            validate_sudo_password(password)
         cmd = ["sudo", "-n"] + cmd
 
     try:
         res = subprocess.run(cmd, capture_output=True, timeout=10)
         return res.returncode == 0
     except Exception as e:
-        logger.warning(f"Could not reload Nginx: {e}")
+        logger.warning(f"Could not reload/start Nginx: {e}")
         return False
+
+
+def install_nginx_ssl_cert(
+    domain: str,
+    src_cert: Path | str,
+    src_key: Path | str,
+    password: Optional[str] = None
+) -> Tuple[Path, Path]:
+    """
+    Install SSL certificate and key into /etc/nginx/ssl/{domain}.* with proper permissions and SELinux label.
+    Fixes 'BIO_new_file() failed (SSL: error:8000000d:system library:BIO_new_file:Permission denied)'
+    caused by systemd ProtectHome and SELinux restricting access to ~/.ndev/certs.
+    Returns (installed_cert_path, installed_key_path).
+    """
+    ssl_dir = Path("/etc/nginx/ssl")
+    dest_cert = ssl_dir / f"{domain}.crt"
+    dest_key = ssl_dir / f"{domain}.key"
+
+    cert_content = Path(src_cert).read_text(encoding="utf-8")
+    key_content = Path(src_key).read_text(encoding="utf-8")
+
+    write_privileged_file(dest_cert, cert_content, password=password)
+    write_privileged_file(dest_key, key_content, password=password)
+
+    if os.geteuid() == 0:
+        try:
+            os.chmod(str(dest_cert), 0o644)
+            os.chmod(str(dest_key), 0o644)
+        except Exception:
+            pass
+    else:
+        try:
+            os.chmod(str(dest_cert), 0o644)
+            os.chmod(str(dest_key), 0o644)
+        except (PermissionError, OSError):
+            subprocess.run(["sudo", "-n", "chmod", "644", str(dest_cert), str(dest_key)], check=False)
+
+    if shutil.which("restorecon"):
+        cmd = ["restorecon", "-Rv", str(ssl_dir)]
+        if os.geteuid() != 0:
+            cmd = ["sudo", "-n"] + cmd
+        try:
+            subprocess.run(cmd, capture_output=True)
+        except Exception:
+            pass
+
+    return dest_cert, dest_key
+
+
+def ensure_docroot_accessible(root_path: Path) -> None:
+    """
+    Ensure the parent directories up to root_path have execute permission (+x)
+    so the nginx worker process (e.g. user nginx) can traverse into document root.
+    """
+    home = Path.home()
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user:
+        try:
+            import pwd
+            home = Path(pwd.getpwnam(sudo_user).pw_dir)
+        except Exception:
+            pass
+
+    try:
+        resolved_root = root_path.resolve()
+        resolved_home = home.resolve()
+        if resolved_root == resolved_home or resolved_root.is_relative_to(resolved_home):
+            st = home.stat()
+            if not (st.st_mode & 0o001):
+                os.chmod(str(home), st.st_mode | 0o001)
+    except Exception:
+        pass
 
 
 def list_vhosts() -> List[Dict[str, Any]]:
@@ -513,8 +594,11 @@ def remove_vhost(domain: str, password: Optional[str] = None) -> bool:
             except Exception as e:
                 logger.warning(f"Could not remove {conf_file}: {e}")
 
-    # Remove optional certificates
+    # Remove system and optional certificates
     for cert_ext in [".crt", ".key"]:
+        sys_cert = Path(f"/etc/nginx/ssl/{clean_domain}{cert_ext}")
+        unlink_privileged(sys_cert, password=password)
+
         cfile = NDEV_DIR / "certs" / f"{clean_domain}{cert_ext}"
         if cfile.exists():
             try:

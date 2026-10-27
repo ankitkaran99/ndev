@@ -319,6 +319,8 @@ def vhost_cmd(
         get_nginx_vhost_dirs,
         generate_vhost_config,
         ensure_nginx_sites_enabled_included,
+        install_nginx_ssl_cert,
+        ensure_docroot_accessible,
         add_to_hosts_privileged,
         reload_nginx,
     )
@@ -338,14 +340,25 @@ def vhost_cmd(
     if enabled_dir:
         ensure_nginx_sites_enabled_included()
 
+    # Install SSL certificates into /etc/nginx/ssl for systemd / SELinux compatibility
+    final_cert_path = cert_path
+    final_key_path = key_path
+    if ssl and cert_path and key_path:
+        try:
+            final_cert_path, final_key_path = install_nginx_ssl_cert(domain, cert_path, key_path)
+        except Exception as e:
+            logger.warning(f"Could not install SSL certificate to /etc/nginx/ssl: {e}")
+
+    ensure_docroot_accessible(root_path)
+
     conf_file = vhost_dir / f"{domain}.conf"
     config_template = generate_vhost_config(
         domain=domain,
-        root=root,
+        root=str(root_path),
         selected_sock=selected_sock,
         ssl=bool(ssl),
-        cert_path=cert_path,
-        key_path=key_path,
+        cert_path=final_cert_path,
+        key_path=final_key_path,
     )
 
     enabled_link = None
@@ -382,8 +395,8 @@ def vhost_cmd(
         if enabled_link:
             console.print(f"Symlink     : {enabled_link}")
         if ssl:
-            console.print(f"SSL Cert    : {cert_path}")
-            console.print(f"SSL Key     : {key_path}")
+            console.print(f"SSL Cert    : {final_cert_path}")
+            console.print(f"SSL Key     : {final_key_path}")
             console.print(f"\nOpen: https://{domain}")
         else:
             console.print(f"\nOpen: http://{domain}")

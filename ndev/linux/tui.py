@@ -1203,6 +1203,8 @@ class NdevDashboard(App):
                 get_nginx_vhost_dirs,
                 generate_vhost_config,
                 ensure_nginx_sites_enabled_included,
+                install_nginx_ssl_cert,
+                ensure_docroot_accessible,
                 write_privileged_file,
                 symlink_privileged,
                 add_to_hosts_privileged,
@@ -1220,6 +1222,18 @@ class NdevDashboard(App):
             if ssl:
                 cert_path, key_path = generate_local_cert(domain, cert_dir)
 
+            final_cert_path = cert_path
+            final_key_path = key_path
+            if ssl and cert_path and key_path:
+                try:
+                    final_cert_path, final_key_path = install_nginx_ssl_cert(
+                        domain, cert_path, key_path, password=password
+                    )
+                except Exception as e:
+                    logger.warning(f"Could not install SSL certificate into /etc/nginx/ssl: {e}")
+
+            ensure_docroot_accessible(Path(root))
+
             mm = php_ver.replace(".", "")[:2] if "." in php_ver else php_ver
             selected_sock = NDEV_DIR / "run" / f"php{mm}.sock"
 
@@ -1228,8 +1242,8 @@ class NdevDashboard(App):
                 root=root,
                 selected_sock=selected_sock,
                 ssl=bool(ssl),
-                cert_path=cert_path,
-                key_path=key_path,
+                cert_path=final_cert_path,
+                key_path=final_key_path,
             )
             write_privileged_file(conf_file, tpl, password=password)
             if enabled_dir and enabled_dir != vhost_dir:

@@ -255,6 +255,27 @@ class TestNginxHelper(unittest.TestCase):
                 mock_run.return_value = unittest.mock.MagicMock(returncode=1)
                 self.assertTrue(nginx_helper.check_sudo_needs_password())
 
+    def test_install_nginx_ssl_cert(self):
+        src_cert = self.test_dir / "src.crt"
+        src_key = self.test_dir / "src.key"
+        src_cert.write_text("CERT_CONTENT")
+        src_key.write_text("KEY_CONTENT")
+
+        fake_ssl_dir = self.test_dir / "nginx_ssl"
+        with patch("ndev.linux.runtime.nginx_helper.Path") as mock_path:
+            def fake_p(p):
+                if str(p) == "/etc/nginx/ssl":
+                    return fake_ssl_dir
+                return Path(p)
+            mock_path.side_effect = fake_p
+
+            with patch("os.geteuid", return_value=0):
+                dest_cert, dest_key = nginx_helper.install_nginx_ssl_cert("sample.local", src_cert, src_key)
+                self.assertTrue(dest_cert.exists())
+                self.assertTrue(dest_key.exists())
+                self.assertEqual(dest_cert.read_text(), "CERT_CONTENT")
+                self.assertEqual(dest_key.read_text(), "KEY_CONTENT")
+
     def test_fastcgi_snippet_opensuse(self):
         with patch.object(Path, "exists", autospec=True) as mock_exists:
             def side_effect_exists(p):
