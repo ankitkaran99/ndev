@@ -549,6 +549,17 @@ class TestTuiSelectEventHandling(unittest.TestCase):
                 app._switch_php_version.assert_called_once_with("8.4.27")
 
 
+class TestDatabaseCommands(unittest.TestCase):
+    def test_configure_mariadb_root_password(self):
+        from ndev.linux.commands.db import configure_mariadb_root_password
+        with patch("ndev.linux.runtime.nginx_helper.run_privileged_command") as mock_priv:
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+                ok = configure_mariadb_root_password(new_password="root")
+                self.assertTrue(ok)
+                mock_priv.assert_called()
+
+
 class TestTuiEnsureSudo(unittest.TestCase):
     def test_ensure_sudo_when_not_needed(self):
         from ndev.linux.tui import NdevDashboard

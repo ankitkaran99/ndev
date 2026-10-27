@@ -64,7 +64,25 @@ def doctor_cmd():
 
     db_path = which_binary("mariadb") or which_binary("mysql") or which_binary("mysqld")
     if db_path:
-        table.add_row("MariaDB / MySQL", "[green]OK[/green]", f"Found at {db_path}")
+        db_details = f"Found at {db_path}"
+        connected = False
+        client_bin = which_binary("mariadb") or which_binary("mysql") or db_path
+        for test_pwd in ["root", ""]:
+            try:
+                cmd = [client_bin, "-h", "127.0.0.1", "-P", "3306", "-u", "root", f"--password={test_pwd}", "-e", "SELECT 1;"]
+                r = subprocess.run(cmd, capture_output=True, timeout=2)
+                if r.returncode == 0:
+                    connected = True
+                    pwd_label = f"password: '{test_pwd}'" if test_pwd else "no password"
+                    db_details += f" (127.0.0.1 root access: {pwd_label})"
+                    break
+            except Exception:
+                pass
+        if not connected:
+            db_details += " (127.0.0.1 root access restricted: run 'ndev db set-root-password')"
+            table.add_row("MariaDB / MySQL", "[yellow]RESTRICTED[/yellow]", db_details)
+        else:
+            table.add_row("MariaDB / MySQL", "[green]OK[/green]", db_details)
     else:
         table.add_row("MariaDB / MySQL", "[yellow]NOT INSTALLED[/yellow]", f"Run 'ndev setup' or: {stack_install_cmd}")
 

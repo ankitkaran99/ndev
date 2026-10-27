@@ -141,6 +141,16 @@ def setup_cmd():
         except Exception:
             pass
 
+        # MariaDB Root User Authentication (root / root)
+        try:
+            from ndev.linux.commands.db import configure_mariadb_root_password
+            if configure_mariadb_root_password(new_password="root"):
+                console.print("  [bold green]✓[/bold green] Configured MariaDB root access (user: root, password: root).")
+            else:
+                console.print("  [yellow]Notice: MariaDB root access could not be automatically set to root/root.[/yellow]")
+        except Exception as e:
+            logger.warning(f"MariaDB root configuration notice: {e}")
+
         # 4. Install Composer
         local_bin = get_user_local_bin_dir()
         composer_bin = local_bin / "composer"

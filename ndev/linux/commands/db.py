@@ -317,3 +317,64 @@ def drop_user_cmd(
     confirm_destructive(force, username, f"You are about to DROP user '{username}' permanently.")
     execute_drop_user(host, port, user, password, username, user_host)
 
+
+def configure_mariadb_root_password(new_password: str = "root", sudo_password: Optional[str] = None) -> bool:
+    """
+    Configure MariaDB root account to allow password authentication (e.g. root/root)
+    across localhost, 127.0.0.1, and %.
+    Fixes ERROR 1698 (28000): Access denied for user 'root'@'localhost'
+    caused by default unix_socket authentication on Linux.
+    """
+    from ndev.linux.runtime.nginx_helper import run_privileged_command
+    from ndev.common.utils import which_binary
+
+    sql_statements = [
+        f"ALTER USER 'root'@'localhost' IDENTIFIED VIA mysql_native_password USING PASSWORD('{new_password}') OR unix_socket;",
+        f"ALTER USER 'root'@'localhost' IDENTIFIED BY '{new_password}';",
+        f"CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '{new_password}';",
+        f"ALTER USER 'root'@'127.0.0.1' IDENTIFIED BY '{new_password}';",
+        f"CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY '{new_password}';",
+        f"ALTER USER 'root'@'%' IDENTIFIED BY '{new_password}';",
+        "GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION;",
+        "GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;",
+        "GRANT ALL PRIVILEGES ON *.* TO 'root'@'%' WITH GRANT OPTION;",
+        "FLUSH PRIVILEGES;",
+    ]
+
+    client_bin = which_binary("mariadb") or which_binary("mysql") or "mariadb"
+
+    for sql in sql_statements:
+        try:
+            cmd = [client_bin, "-u", "root", "-e", sql]
+            run_privileged_command(cmd, password=sudo_password, check=False)
+        except Exception:
+            pass
+
+    # Verify if connection succeeds via TCP
+    for h in ["127.0.0.1", "localhost"]:
+        try:
+            test_cmd = [client_bin, "-h", h, "-P", "3306", "-u", "root", f"--password={new_password}", "-e", "SELECT 1;"]
+            res = subprocess.run(test_cmd, capture_output=True, text=True, timeout=5)
+            if res.returncode == 0:
+                return True
+        except Exception:
+            pass
+
+    return False
+
+
+@db_app.command("set-root-password")
+@db_app.command("reset-root")
+def set_root_password_cmd(
+    password: str = typer.Option("root", "--password", "-p", help="New root password (default: root)"),
+):
+    """Set or reset MariaDB root password and enable password login across localhost and 127.0.0.1."""
+    console.print(f"[bold yellow]Configuring MariaDB root access with password '{password}'...[/bold yellow]")
+    ok = configure_mariadb_root_password(new_password=password)
+    if ok:
+        console.print(f"[bold green]✓ MariaDB root password configured successfully! (user: root, password: {password})[/bold green]")
+        console.print(f"[dim]You can now connect via phpMyAdmin, Laravel, or CLI using user 'root' and password '{password}'.[/dim]")
+    else:
+        logger.error("Failed to configure MariaDB root password. Ensure MariaDB is running and you have administrator privileges.")
+        raise typer.Exit(code=1)
+
