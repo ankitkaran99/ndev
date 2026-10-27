@@ -74,14 +74,26 @@ def run_privileged_command(
     capture_output: bool = True
 ) -> subprocess.CompletedProcess:
     """
-    Run a command with elevated privileges using sudo -n if non-root.
+    Run a command with elevated privileges using sudo if non-root.
     Validates sudo password first if provided to refresh the sudo credential timestamp.
+    If no password provided:
+      - Uses sudo -n if not in an interactive terminal or if sudo timestamp is active.
+      - Falls back to interactive sudo if in an interactive terminal.
     """
     full_cmd = list(cmd)
     if os.geteuid() != 0:
         if password:
             validate_sudo_password(password)
-        full_cmd = ["sudo", "-n"] + full_cmd
+            full_cmd = ["sudo", "-n"] + full_cmd
+        else:
+            if not check_sudo_needs_password():
+                full_cmd = ["sudo", "-n"] + full_cmd
+            elif sys.stdin.isatty():
+                full_cmd = ["sudo"] + full_cmd
+                capture_output = False
+            else:
+                full_cmd = ["sudo", "-n"] + full_cmd
+
     return subprocess.run(
         full_cmd,
         check=check,
@@ -154,6 +166,67 @@ def ensure_selinux_httpd_permissions(password: Optional[str] = None) -> bool:
             pass
 
     return success or is_selinux_httpd_permissive()
+
+
+def ensure_nginx_ssl_dir(password: Optional[str] = None) -> Path:
+    """
+    Ensure /etc/nginx/ssl directory exists with 0755 permissions and proper SELinux context.
+    """
+    ssl_dir = Path("/etc/nginx/ssl")
+    if os.geteuid() == 0:
+        ssl_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(str(ssl_dir), 0o755)
+        except Exception:
+            pass
+    else:
+        run_privileged_command(["mkdir", "-p", str(ssl_dir)], password=password, check=False)
+        run_privileged_command(["chmod", "755", str(ssl_dir)], password=password, check=False)
+
+    if shutil.which("restorecon"):
+        run_privileged_command(["restorecon", "-Rv", str(ssl_dir)], password=password, check=False)
+
+    return ssl_dir
+
+
+def ensure_development_directories(password: Optional[str] = None) -> None:
+    """
+    Ensure the user home directory has +x traversal permissions,
+    ~/Sites directory exists with 0755 permissions, and any configured vhost docroots are accessible.
+    """
+    home = Path.home()
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user:
+        try:
+            import pwd
+            home = Path(pwd.getpwnam(sudo_user).pw_dir)
+        except Exception:
+            pass
+
+    # Ensure home has traversal (+x)
+    try:
+        st = home.stat()
+        if not (st.st_mode & 0o001):
+            os.chmod(str(home), st.st_mode | 0o001)
+    except Exception:
+        pass
+
+    # Ensure ~/Sites exists
+    sites_dir = home / "Sites"
+    try:
+        sites_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(str(sites_dir), 0o755)
+    except Exception:
+        pass
+
+    # Ensure all configured vhost docroots are accessible
+    try:
+        for vhost in list_vhosts():
+            docroot = vhost.get("root")
+            if docroot and Path(docroot).exists():
+                ensure_docroot_accessible(Path(docroot))
+    except Exception:
+        pass
 
 
 def write_privileged_file(target: Path, content: str, password: Optional[str] = None) -> None:

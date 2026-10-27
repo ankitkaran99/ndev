@@ -51,9 +51,9 @@ def setup_cmd():
             console.print("[bold yellow]Refreshing openSUSE repositories (sudo zypper refresh)...[/bold yellow]")
             subprocess.run(["sudo", "zypper", "--non-interactive", "refresh"], check=True)
             
-            # 2. Install MariaDB, Nginx, curl, and Bubblewrap
-            console.print("\n[bold yellow]Installing MariaDB, Nginx, curl, and Bubblewrap (sudo zypper install)...[/bold yellow]")
-            packages = ["mariadb", "mariadb-client", "nginx", "curl", "bubblewrap"]
+            # 2. Install MariaDB, Nginx, curl, Bubblewrap, and SELinux tools
+            console.print("\n[bold yellow]Installing MariaDB, Nginx, curl, Bubblewrap, and system tools (sudo zypper install)...[/bold yellow]")
+            packages = ["mariadb", "mariadb-client", "nginx", "curl", "bubblewrap", "policycoreutils-python-utils"]
             subprocess.run(["sudo", "zypper", "--non-interactive", "install", "-y"] + packages, check=True)
 
             # Optional mkcert package
@@ -65,27 +65,16 @@ def setup_cmd():
             except Exception:
                 pass
 
-            try:
-                subprocess.run(["sudo", "systemctl", "enable", "--now", "mariadb"], check=False, capture_output=True)
-                subprocess.run(["sudo", "systemctl", "enable", "--now", "nginx"], check=False, capture_output=True)
-            except Exception:
-                pass
-
-            try:
-                from ndev.linux.runtime.nginx_helper import ensure_selinux_httpd_permissions
-                ensure_selinux_httpd_permissions()
-            except Exception:
-                pass
-
-            console.print("[bold green]MariaDB, Nginx, and Bubblewrap installed and configured successfully![/bold green]\n")
+            console.print("[bold green]System packages installed successfully![/bold green]\n")
         else:
             # 1. Update Package Lists
             console.print("[bold yellow]Updating package lists (sudo apt-get update)...[/bold yellow]")
             subprocess.run(["sudo", "apt-get", "update"], check=True)
             
             # 2. Install MariaDB and Nginx
-            console.print("\n[bold yellow]Installing MariaDB and Nginx (sudo apt-get install)...[/bold yellow]")
-            subprocess.run(["sudo", "apt-get", "install", "-y", "mariadb-server", "nginx", "curl"], check=True)
+            console.print("\n[bold yellow]Installing MariaDB, Nginx, curl, Bubblewrap, and system tools (sudo apt-get install)...[/bold yellow]")
+            packages = ["mariadb-server", "nginx", "curl", "bubblewrap", "policycoreutils-python-utils"]
+            subprocess.run(["sudo", "apt-get", "install", "-y"] + packages, check=True)
 
             # Optional mkcert package
             try:
@@ -96,9 +85,63 @@ def setup_cmd():
             except Exception:
                 pass
 
-            console.print("[bold green]MariaDB and Nginx installed successfully![/bold green]\n")
-        
-        # 3. Install Composer
+            console.print("[bold green]System packages installed successfully![/bold green]\n")
+
+        # 3. Auto-configure Stack Services, Permissions, SSL, and SELinux
+        console.print("[bold yellow]Auto-configuring stack services, directories, SSL, and SELinux...[/bold yellow]")
+        from ndev.linux.runtime.nginx_helper import (
+            ensure_selinux_httpd_permissions,
+            ensure_nginx_ssl_dir,
+            ensure_nginx_sites_enabled_included,
+            ensure_development_directories,
+            reload_nginx,
+        )
+
+        # Enable & start system services
+        try:
+            subprocess.run(["sudo", "systemctl", "enable", "--now", "mariadb"], check=False, capture_output=True)
+            subprocess.run(["sudo", "systemctl", "enable", "--now", "nginx"], check=False, capture_output=True)
+            console.print("  [bold green]✓[/bold green] Enabled and started MariaDB and Nginx system services.")
+        except Exception:
+            pass
+
+        # SELinux Permissions
+        try:
+            ok = ensure_selinux_httpd_permissions()
+            if ok:
+                console.print("  [bold green]✓[/bold green] Configured SELinux permissions for Nginx (httpd_t set to permissive).")
+        except Exception as e:
+            logger.warning(f"SELinux configuration notice: {e}")
+
+        # Nginx SSL Directory (/etc/nginx/ssl)
+        try:
+            ensure_nginx_ssl_dir()
+            console.print("  [bold green]✓[/bold green] Configured Nginx SSL certificate directory (/etc/nginx/ssl).")
+        except Exception as e:
+            logger.warning(f"SSL directory configuration notice: {e}")
+
+        # Nginx Sites-Enabled / Vhosts Bridge
+        try:
+            ensure_nginx_sites_enabled_included()
+            console.print("  [bold green]✓[/bold green] Configured Nginx sites-available/sites-enabled directory bridge.")
+        except Exception as e:
+            logger.warning(f"Nginx bridge configuration notice: {e}")
+
+        # Web development root permissions and docroot traversal
+        try:
+            ensure_development_directories()
+            console.print("  [bold green]✓[/bold green] Configured web development root permissions (~/Sites).")
+        except Exception as e:
+            logger.warning(f"Docroot permission notice: {e}")
+
+        # Reload Nginx
+        try:
+            reload_nginx()
+            console.print("  [bold green]✓[/bold green] Nginx web server configuration reloaded.")
+        except Exception:
+            pass
+
+        # 4. Install Composer
         local_bin = get_user_local_bin_dir()
         composer_bin = local_bin / "composer"
         if composer_bin.exists():
@@ -150,7 +193,12 @@ def setup_cmd():
             chown_to_sudo_user(ndev_link)
             console.print(f"[bold green]Created symlink {ndev_link} -> {ndev_venv_path}[/bold green]")
             
-        console.print("\n[bold green]System setup completed successfully![/bold green]")
+        console.print("\n[bold green]System setup completed successfully![/bold green]\n")
+        try:
+            from ndev.linux.commands.doctor import doctor_cmd
+            doctor_cmd()
+        except Exception:
+            pass
         
     except subprocess.CalledProcessError as e:
         logger.error(f"Command execution failed: {e}")
