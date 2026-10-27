@@ -559,6 +559,20 @@ class TestDatabaseCommands(unittest.TestCase):
                 self.assertTrue(ok)
                 mock_priv.assert_called()
 
+    def test_set_root_password_cmd_elevates_when_non_root(self):
+        import typer
+        from ndev.linux.commands.db import set_root_password_cmd
+        with patch("os.geteuid", return_value=1000):
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+                with self.assertRaises((SystemExit, typer.Exit)) as cm:
+                    set_root_password_cmd(password="root")
+                exit_code = getattr(cm.exception, "exit_code", getattr(cm.exception, "code", 0))
+                self.assertEqual(exit_code, 0)
+                mock_run.assert_called_once()
+                self.assertIn("sudo", mock_run.call_args[0][0])
+                self.assertIn("set-root-password", mock_run.call_args[0][0])
+
 
 class TestTuiEnsureSudo(unittest.TestCase):
     def test_ensure_sudo_when_not_needed(self):
