@@ -140,8 +140,14 @@ ModalScreen {
     height: auto;
     color: $text-muted;
     margin-top: 1;
-    padding: 1;
-    border: dashed $primary-background;
+    padding: 0 1 1 1;
+    border: round $primary-background;
+    background: $surface;
+}
+
+#status-summary-box Label {
+    height: auto;
+    width: 100%;
 }
 
 #main-content {
@@ -196,13 +202,6 @@ DataTable {
 .status-badge-warning {
     color: $warning;
     text-style: bold;
-}
-
-#status-summary-box {
-    color: $text-muted;
-    margin-top: 1;
-    padding: 1;
-    border: dashed $primary-background;
 }
 """
 
@@ -482,8 +481,8 @@ class NdevDashboard(App):
                     yield Select([], id="select-log-file", prompt="Select Log File")
                     yield Button("Tail Selected Log", id="btn-tail-log", variant="default", classes="sidebar-btn")
 
-                with Vertical(id="status-summary-box"):
-                    yield Label("[bold]🌐 Ports Reference[/bold]")
+                with Vertical(id="status-summary-box", classes="sidebar-section"):
+                    yield Label("🌐 Ports Reference", classes="section-title")
                     yield Label("• Nginx: 80 / 443 (SSL)")
                     yield Label("• MariaDB: 3306")
                     yield Label("• Redis: 6379")

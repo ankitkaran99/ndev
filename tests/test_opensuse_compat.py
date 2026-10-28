@@ -618,5 +618,24 @@ class TestTuiEnsureSudo(unittest.TestCase):
         callback.assert_called_once_with("new_password")
 
 
+class TestTuiSidebarPortsReference(unittest.IsolatedAsyncioTestCase):
+    async def test_status_summary_box_height_and_children(self):
+        from ndev.linux.tui import NdevDashboard
+        app = NdevDashboard()
+        async with app.run_test(size=(120, 30)) as pilot:
+            box = app.query_one("#status-summary-box")
+            self.assertTrue(box.visible)
+            # Ensure height is auto and region height accommodates all children (title + 6 ports)
+            self.assertGreaterEqual(box.region.height, 8)
+            # Ensure all port reference labels are present
+            labels = [str(c.render()) for c in box.children]
+            self.assertTrue(any("Ports Reference" in l for l in labels))
+            self.assertTrue(any("Nginx" in l for l in labels))
+            self.assertTrue(any("MariaDB" in l for l in labels))
+            self.assertTrue(any("Redis" in l for l in labels))
+            self.assertTrue(any("PMA" in l for l in labels))
+            self.assertTrue(any("Mailpit" in l for l in labels))
+
+
 if __name__ == "__main__":
     unittest.main()
