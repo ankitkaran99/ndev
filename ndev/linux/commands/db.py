@@ -458,9 +458,12 @@ def configure_mariadb_root_password(new_password: str = "root", sudo_password: O
     ]
     socket_args: list[str] = []
     for s in socket_candidates:
-        if s.exists():
-            socket_args = ["-S", str(s)]
-            break
+        try:
+            if s.exists():
+                socket_args = ["-S", str(s)]
+                break
+        except OSError:
+            continue
 
     # 3. Dual auth (unix_socket + password) attempt for localhost
     dual_auth_sql = (

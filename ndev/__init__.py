@@ -1,7 +1,7 @@
 """
 ndev: Fast, cross-platform PHP developer environment for Windows and Linux.
 """
-__version__ = "0.3.18"
+__version__ = "0.3.19"
 
 from . import common as common
 from .common.logger import logger as logger

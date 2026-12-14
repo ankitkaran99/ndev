@@ -637,5 +637,25 @@ class TestTuiSidebarPortsReference(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any("Mailpit" in l for l in labels))
 
 
+class TestInstallPhpModalVersions(unittest.IsolatedAsyncioTestCase):
+    async def test_install_php_modal_shows_8_6_and_8_5_and_fetches_live(self):
+        from ndev.linux.tui import DEFAULT_LINUX_PHP, InstallPhpModal, NdevDashboard
+        from textual.widgets import Select
+
+        self.assertIn("8.6.0", DEFAULT_LINUX_PHP)
+        self.assertTrue(any(v.startswith("8.5.") for v in DEFAULT_LINUX_PHP))
+
+        mock_r8 = {"8.6.0": {}, "8.5.13": {}, "8.4.28": {}}
+        mock_r7 = {"7.4.33": {}}
+        with patch("ndev.common.github.fetch_releases", side_effect=[mock_r8, mock_r7]):
+            app = NdevDashboard()
+            async with app.run_test(size=(120, 30)) as pilot:
+                modal = InstallPhpModal()
+                app.push_screen(modal)
+                await pilot.pause(0.2)
+                sel = modal.query_one("#select-php-ver", Select)
+                self.assertEqual(sel.value, "8.6.0")
+
+
 if __name__ == "__main__":
     unittest.main()

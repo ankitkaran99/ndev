@@ -442,8 +442,12 @@ class ConfirmActionModal(ModalScreen[bool]):
 
 
 DEFAULT_LINUX_PHP = [
+    # PHP 8.6 series
+    "8.6.0",
+    # PHP 8.5 series
+    "8.5.13", "8.5.10", "8.5.5", "8.5.0",
     # PHP 8.4 series
-    "8.4.25", "8.4.24", "8.4.20", "8.4.15", "8.4.10", "8.4.5", "8.4.0",
+    "8.4.28", "8.4.27", "8.4.25", "8.4.24", "8.4.20", "8.4.15", "8.4.10", "8.4.5", "8.4.0",
     # PHP 8.3 series
     "8.3.33", "8.3.17", "8.3.10", "8.3.5", "8.3.0",
     # PHP 8.2 series
@@ -473,27 +477,55 @@ class InstallPhpModal(ModalScreen[Optional[dict]]):
     def __init__(self, popular_versions: Optional[list[str]] = None) -> None:
         super().__init__()
         self.popular_versions = popular_versions or DEFAULT_LINUX_PHP
+        self._custom_versions_provided = popular_versions is not None
 
     def compose(self) -> ComposeResult:
         opts = [(f"PHP {v}", v) for v in self.popular_versions]
-        default_v = opts[0][1] if opts else "8.4.25"
-
+        default_v = opts[0][1] if opts else "8.6.0"
 
         with Vertical(id="modal-dialog"):
             yield Label("🐘 Install PHP Runtime", id="modal-title")
             yield Label("Select PHP Release:", classes="modal-label")
             yield Select(opts, value=default_v, id="select-php-ver", classes="modal-input")
-            yield Label("Or specify Custom Version (e.g. 8.4.25):", classes="modal-label")
+            yield Label("Or specify Custom Version (e.g. 8.6.0, 8.5, 8.4):", classes="modal-label")
             yield Input(placeholder="Leave blank to use selected release above", id="input-custom-ver", classes="modal-input")
             with Horizontal(id="modal-buttons"):
                 yield Button("Install PHP", variant="success", id="btn-modal-install")
                 yield Button("Cancel", variant="default", id="btn-modal-cancel")
 
+    def on_mount(self) -> None:
+        if not self._custom_versions_provided:
+            self._load_live_versions()
+
+    @work(exclusive=True)
+    async def _load_live_versions(self) -> None:
+        """Fetch latest PHP releases from php.net in the background and update the selector."""
+        def _fetch() -> list[str]:
+            from packaging.version import parse as parse_version
+            from ndev.common.github import fetch_releases
+
+            r8 = fetch_releases(8)
+            r7 = fetch_releases(7)
+            merged = {**r8, **r7}
+            if not merged:
+                return []
+            return sorted(merged.keys(), key=parse_version, reverse=True)
+
+        try:
+            live_versions = await asyncio.to_thread(_fetch)
+            if live_versions:
+                opts = [(f"PHP {v}", v) for v in live_versions]
+                sel = self.query_one("#select-php-ver", Select)
+                sel.set_options(opts)
+                sel.value = live_versions[0]
+        except Exception:
+            pass
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-modal-install":
             custom = self.query_one("#input-custom-ver", Input).value.strip()
             sel_val = self.query_one("#select-php-ver", Select).value
-            selected = str(sel_val) if (sel_val is not None and sel_val != Select.BLANK and sel_val != getattr(Select, "NULL", None)) else "8.4.25"
+            selected = str(sel_val) if (sel_val is not None and sel_val != Select.BLANK and sel_val != getattr(Select, "NULL", None)) else "8.6.0"
             version = custom if custom else selected
 
             self.dismiss({
