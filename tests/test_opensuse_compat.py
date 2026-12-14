@@ -490,6 +490,37 @@ class TestPhpDevelPackagesAndBuilder(unittest.TestCase):
                             self.assertIn("libwebpdecoder3", pkgs)
                             self.assertIn("libgmpxx4", pkgs)
 
+    def test_build_php_webp_libs_for_86_plus(self):
+        from ndev.linux.php.builder import build_php
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            builds_dir = tmp_path / "builds"
+            php_dir = tmp_path / "php"
+            builds_dir.mkdir()
+            php_dir.mkdir()
+            extracted_86 = builds_dir / "php-8.6.0"
+            extracted_85 = builds_dir / "php-8.5.13"
+
+            with patch("ndev.linux.php.builder.BUILDS_DIR", builds_dir), \
+                 patch("ndev.linux.php.builder.PHP_DIR", php_dir), \
+                 patch("ndev.linux.php.builder.apply_patches"), \
+                 patch("ndev.linux.php.builder.load_config", return_value={"build": {"configure_flags": []}}), \
+                 patch("ndev.linux.php.builder.SandboxManager") as mock_sb:
+                mock_instance = mock_sb.return_value
+                with patch("ndev.linux.php.builder.extract_archive", return_value=extracted_86):
+                    build_php("8.6.0", tmp_path / "php-8.6.0.tar.xz")
+                    cfg_env = mock_instance.run.call_args_list[0][1]["env"]
+                    self.assertIn("-lwebpdemux", cfg_env["WEBP_LIBS"])
+                    self.assertIn("-lwebpmux", cfg_env["WEBP_LIBS"])
+
+                mock_instance.reset_mock()
+                with patch("ndev.linux.php.builder.extract_archive", return_value=extracted_85):
+                    build_php("8.5.13", tmp_path / "php-8.5.13.tar.xz")
+                    cfg_env = mock_instance.run.call_args_list[0][1]["env"]
+                    self.assertNotIn("-lwebpdemux", cfg_env["WEBP_LIBS"])
+                    self.assertIn("-lwebp", cfg_env["WEBP_LIBS"])
+
     def test_resolve_installed_version_prefix(self):
         from ndev.common.utils import resolve_installed_version
         with patch("ndev.common.constants.PHP_DIR") as mock_php_dir:

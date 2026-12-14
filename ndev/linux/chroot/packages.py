@@ -29,8 +29,8 @@ def install_host_packages(packages: list[str], show_logs: bool = False):
         if is_suse() or shutil.which("zypper"):
             # openSUSE / SUSE rpm package extraction
             try:
-                cmd = ["zypper", "--pkg-cache-dir", str(tmp_dir), "download"] + packages
-                res = subprocess.run(cmd, cwd=tmp_dir, capture_output=True, text=True)
+                cmd = ["zypper", "--non-interactive", "--pkg-cache-dir", str(tmp_dir), "download"] + packages
+                res = subprocess.run(cmd, cwd=tmp_dir, capture_output=True, text=True, timeout=120)
                 if res.returncode != 0 and show_logs:
                     logger.debug(f"zypper download notice: {res.stderr or res.stdout}")
             except Exception as e:
@@ -58,8 +58,8 @@ def install_host_packages(packages: list[str], show_logs: bool = False):
                         pass
                 if secondary_pkgs:
                     try:
-                        cmd2 = ["zypper", "--pkg-cache-dir", str(tmp_dir), "download"] + list(secondary_pkgs)
-                        subprocess.run(cmd2, cwd=tmp_dir, capture_output=True, text=True)
+                        cmd2 = ["zypper", "--non-interactive", "--pkg-cache-dir", str(tmp_dir), "download"] + list(secondary_pkgs)
+                        subprocess.run(cmd2, cwd=tmp_dir, capture_output=True, text=True, timeout=120)
                     except Exception as e:
                         logger.debug(f"zypper secondary download notice: {e}")
                 rpm_files = list(tmp_dir.rglob("*.rpm"))

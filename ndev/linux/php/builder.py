@@ -125,7 +125,15 @@ def build_php(version: str, archive_path: Path, show_logs: bool = False) -> Path
     env["CURL_LIBS"] = f"{lib_dirs} -lcurl"
     
     env["WEBP_CFLAGS"] = inc_dirs
-    env["WEBP_LIBS"] = f"{lib_dirs} -lwebp"
+    try:
+        from packaging.version import parse as parse_version
+        is_php_86_plus = parse_version(version) >= parse_version("8.6")
+    except Exception:
+        is_php_86_plus = version.startswith("8.6") or version.startswith("9.")
+    if is_php_86_plus:
+        env["WEBP_LIBS"] = f"{lib_dirs} -lwebp -lwebpdemux -lwebpmux"
+    else:
+        env["WEBP_LIBS"] = f"{lib_dirs} -lwebp"
     
     env["JPEG_CFLAGS"] = inc_dirs
     env["JPEG_LIBS"] = f"{lib_dirs} -ljpeg"
