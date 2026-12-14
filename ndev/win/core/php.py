@@ -127,25 +127,9 @@ def list_available_archives() -> list[PhpRelease]:
 
 def list_all_installable_versions(arch: str = "x64", thread_safe: bool = True) -> list[str]:
     """
-    Get a comprehensive list of all installable PHP versions sorted newest first.
-    Includes active releases, minor branch releases (8.4, 8.3, 8.2, 8.1, 8.0, 7.4, 7.3, 7.2, 7.1, 7.0, 5.6),
-    and archived versions.
+    Get a comprehensive list of all installable PHP versions sorted newest first
+    from windows.php.net (active releases and archives).
     """
-    fallback_defaults = [
-        "8.6.0",
-        "8.5.13", "8.5.10", "8.5.0",
-        "8.4.28", "8.4.25", "8.4.24", "8.4.20", "8.4.0",
-        "8.3.33", "8.3.17", "8.3.0",
-        "8.2.33", "8.2.27", "8.2.0",
-        "8.1.34", "8.1.31", "8.1.0",
-        "8.0.30", "8.0.0",
-        "7.4.33", "7.4.0",
-        "7.3.33",
-        "7.2.34",
-        "7.1.33",
-        "7.0.33",
-        "5.6.40",
-    ]
     try:
         rels = list_available(include_archives=True)
         versions = []
@@ -160,7 +144,7 @@ def list_all_installable_versions(arch: str = "x64", thread_safe: bool = True) -
             return versions
     except Exception:
         pass
-    return fallback_defaults
+    return []
 
 
 def _version_key(v: str) -> tuple[int, ...]:

@@ -638,12 +638,9 @@ class TestTuiSidebarPortsReference(unittest.IsolatedAsyncioTestCase):
 
 
 class TestInstallPhpModalVersions(unittest.IsolatedAsyncioTestCase):
-    async def test_install_php_modal_shows_8_6_and_8_5_and_fetches_live(self):
-        from ndev.linux.tui import DEFAULT_LINUX_PHP, InstallPhpModal, NdevDashboard
+    async def test_install_php_modal_fetches_live_versions(self):
+        from ndev.linux.tui import InstallPhpModal, NdevDashboard
         from textual.widgets import Select
-
-        self.assertIn("8.6.0", DEFAULT_LINUX_PHP)
-        self.assertTrue(any(v.startswith("8.5.") for v in DEFAULT_LINUX_PHP))
 
         mock_r8 = {"8.6.0": {}, "8.5.13": {}, "8.4.28": {}}
         mock_r7 = {"7.4.33": {}}

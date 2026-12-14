@@ -441,52 +441,28 @@ class ConfirmActionModal(ModalScreen[bool]):
             self.dismiss(False)
 
 
-DEFAULT_LINUX_PHP = [
-    # PHP 8.6 series
-    "8.6.0",
-    # PHP 8.5 series
-    "8.5.13", "8.5.10", "8.5.5", "8.5.0",
-    # PHP 8.4 series
-    "8.4.28", "8.4.27", "8.4.25", "8.4.24", "8.4.20", "8.4.15", "8.4.10", "8.4.5", "8.4.0",
-    # PHP 8.3 series
-    "8.3.33", "8.3.17", "8.3.10", "8.3.5", "8.3.0",
-    # PHP 8.2 series
-    "8.2.33", "8.2.27", "8.2.20", "8.2.10", "8.2.0",
-    # PHP 8.1 series
-    "8.1.34", "8.1.31", "8.1.20", "8.1.10", "8.1.0",
-    # PHP 8.0 series
-    "8.0.30", "8.0.25", "8.0.15", "8.0.0",
-    # PHP 7.4 series
-    "7.4.33", "7.4.30", "7.4.20", "7.4.10", "7.4.0",
-    # PHP 7.3 series
-    "7.3.33", "7.3.25", "7.3.0",
-    # PHP 7.2 series
-    "7.2.34", "7.2.20", "7.2.0",
-    # PHP 7.1 series
-    "7.1.33", "7.1.20", "7.1.0",
-    # PHP 7.0 series
-    "7.0.33", "7.0.20", "7.0.0",
-    # PHP 5.6 series
-    "5.6.40",
-]
-
-
 class InstallPhpModal(ModalScreen[Optional[dict]]):
     """Modal dialog to select and install a PHP runtime on Linux."""
 
     def __init__(self, popular_versions: Optional[list[str]] = None) -> None:
         super().__init__()
-        self.popular_versions = popular_versions or DEFAULT_LINUX_PHP
+        self.popular_versions = popular_versions or []
         self._custom_versions_provided = popular_versions is not None
 
     def compose(self) -> ComposeResult:
         opts = [(f"PHP {v}", v) for v in self.popular_versions]
-        default_v = opts[0][1] if opts else "8.6.0"
+        select_kwargs: dict[str, Any] = {
+            "prompt": "Fetching PHP releases from php.net..." if not opts else "Select PHP Release",
+            "id": "select-php-ver",
+            "classes": "modal-input",
+        }
+        if opts:
+            select_kwargs["value"] = opts[0][1]
 
         with Vertical(id="modal-dialog"):
             yield Label("🐘 Install PHP Runtime", id="modal-title")
             yield Label("Select PHP Release:", classes="modal-label")
-            yield Select(opts, value=default_v, id="select-php-ver", classes="modal-input")
+            yield Select(opts, **select_kwargs)
             yield Label("Or specify Custom Version (e.g. 8.6.0, 8.5, 8.4):", classes="modal-label")
             yield Input(placeholder="Leave blank to use selected release above", id="input-custom-ver", classes="modal-input")
             with Horizontal(id="modal-buttons"):
@@ -511,22 +487,27 @@ class InstallPhpModal(ModalScreen[Optional[dict]]):
                 return []
             return sorted(merged.keys(), key=parse_version, reverse=True)
 
+        sel = self.query_one("#select-php-ver", Select)
         try:
             live_versions = await asyncio.to_thread(_fetch)
             if live_versions:
                 opts = [(f"PHP {v}", v) for v in live_versions]
-                sel = self.query_one("#select-php-ver", Select)
                 sel.set_options(opts)
                 sel.value = live_versions[0]
+            else:
+                sel.prompt = "Could not fetch releases (enter version below)"
         except Exception:
-            pass
+            sel.prompt = "Could not fetch releases (enter version below)"
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-modal-install":
             custom = self.query_one("#input-custom-ver", Input).value.strip()
             sel_val = self.query_one("#select-php-ver", Select).value
-            selected = str(sel_val) if (sel_val is not None and sel_val != Select.BLANK and sel_val != getattr(Select, "NULL", None)) else "8.6.0"
-            version = custom if custom else selected
+            has_sel = sel_val is not None and sel_val != Select.BLANK and sel_val != getattr(Select, "NULL", None)
+            version = custom if custom else (str(sel_val) if has_sel else "")
+            if not version:
+                self.notify("Please select a PHP release or enter a custom version.", severity="warning")
+                return
 
             self.dismiss({
                 "version": version,
