@@ -62,10 +62,11 @@ app.command("logs")(logs_cmd)
 from ndev.linux.commands.grok import grok_cmd
 app.command("grok")(grok_cmd)
 
-from ndev.linux.commands.vhost import vhost_cmd, vhost_list_cmd, vhost_remove_cmd
+from ndev.linux.commands.vhost import vhost_cmd, vhost_list_cmd, vhost_remove_cmd, vhost_php_cmd
 app.command("vhost")(vhost_cmd)
 app.command("vhost-list")(vhost_list_cmd)
 app.command("vhost-remove")(vhost_remove_cmd)
+app.command("vhost-php")(vhost_php_cmd)
 
 from ndev.linux.commands.ctl import ctl_cmd
 app.command("ctl")(ctl_cmd)

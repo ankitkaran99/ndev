@@ -334,6 +334,28 @@ class TestNginxHelper(unittest.TestCase):
                 self.assertTrue(removed)
                 self.assertFalse(conf_file.exists())
 
+    def test_switch_vhost_php(self):
+        conf_dir = self.test_dir / "vhosts.d"
+        conf_dir.mkdir()
+        conf_file = conf_dir / "myapp.test.conf"
+        conf_content = """server {
+    listen 80;
+    server_name myapp.test;
+    root /srv/www/myapp;
+    fastcgi_pass unix:/home/user/.ndev/run/php84.sock;
+}"""
+        conf_file.write_text(conf_content)
+
+        with patch("ndev.linux.runtime.nginx_helper.get_vhost_search_dirs", return_value=[conf_dir]), \
+             patch("ndev.common.utils.resolve_installed_version", return_value="8.5.13"), \
+             patch("ndev.linux.runtime.nginx_helper.reload_nginx", return_value=True) as mock_reload:
+            new_target = nginx_helper.switch_vhost_php("myapp.test", "8.5")
+            self.assertIn("php-8.5.13.sock", new_target)
+            updated = conf_file.read_text()
+            self.assertIn("fastcgi_pass unix:", updated)
+            self.assertIn("php-8.5.13.sock;", updated)
+            mock_reload.assert_called_once()
+
     def test_run_privileged_command(self):
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(args=["systemctl", "status"], returncode=0)
@@ -693,6 +715,20 @@ class TestInstallPhpModalVersions(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(0.2)
                 sel = modal.query_one("#select-php-ver", Select)
                 self.assertEqual(sel.value, "8.6.0")
+
+    async def test_switch_vhost_php_modal_and_button(self):
+        from ndev.linux.tui import SwitchVhostPhpModal, NdevDashboard
+        from textual.widgets import Select, Button
+
+        app = NdevDashboard()
+        async with app.run_test(size=(120, 30)) as pilot:
+            btn = app.query_one("#btn-vhost-switch-php", Button)
+            self.assertIsNotNone(btn)
+            modal = SwitchVhostPhpModal("price.local", ["8.4.27", "8.5.13", "8.6.0"], current_php="8.4.27")
+            app.push_screen(modal)
+            await pilot.pause(0.1)
+            sel = modal.query_one("#select-switch-vhost-php", Select)
+            self.assertEqual(sel.value, "8.4.27")
 
 
 if __name__ == "__main__":

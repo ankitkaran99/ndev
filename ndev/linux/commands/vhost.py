@@ -473,3 +473,60 @@ def vhost_remove_cmd(
         console.print(f"[bold green]✓ Removed virtual host '{clean_domain}'.[/bold green]")
     else:
         console.print(f"[yellow]Virtual host '{clean_domain}' not found or could not be removed.[/yellow]")
+
+
+def vhost_php_cmd(
+    domain: Optional[str] = typer.Argument(None, help="Domain name (e.g. app.local)"),
+    php: Optional[str] = typer.Argument(None, help="PHP version or socket path (e.g. 8.5, 8.4.27)"),
+):
+    """Switch the PHP version for an existing Nginx virtual host."""
+    from ndev.linux.runtime.nginx_helper import list_vhosts, switch_vhost_php
+
+    if not domain:
+        vhosts = list_vhosts()
+        if not vhosts:
+            console.print("[yellow]No virtual hosts found.[/yellow]")
+            return
+        console.print("\n[bold]Select Virtual Host:[/bold]")
+        for idx, v in enumerate(vhosts, 1):
+            console.print(f"  {idx}) {v['domain']} (PHP: {v['php']})")
+        choice = typer.prompt("Enter choice", default=1, type=int)
+        if 1 <= choice <= len(vhosts):
+            domain = vhosts[choice - 1]["domain"]
+        else:
+            return
+
+    if not php:
+        installed = []
+        if PHP_DIR.exists():
+            installed = sorted([d.name for d in PHP_DIR.iterdir() if d.is_dir()])
+        if installed:
+            console.print("\n[bold]Installed PHP Versions:[/bold]")
+            for idx, v in enumerate(installed, 1):
+                console.print(f"  {idx}) {v}")
+            choice = typer.prompt("Select PHP version index", type=int)
+            if 1 <= choice <= len(installed):
+                php = installed[choice - 1]
+            else:
+                logger.error("Invalid PHP selection.")
+                raise typer.Exit(code=1)
+        else:
+            php = typer.prompt("PHP version (e.g. 8.5, 8.4.27)").strip()
+
+    clean_domain = re.sub(r"^https?://", "", domain.strip().lower()).rstrip("/")
+
+    if os.geteuid() != 0:
+        console.print(f"\n[bold yellow]Privileged operations required to update '{clean_domain}'. Elevating via sudo...[/bold yellow]")
+        cmd = ["sudo", sys.executable, "-m", "ndev", "vhost-php", clean_domain, php]
+        try:
+            res = subprocess.run(cmd)
+            raise typer.Exit(code=res.returncode)
+        except KeyboardInterrupt:
+            raise typer.Exit(code=1)
+
+    try:
+        new_sock = switch_vhost_php(clean_domain, php)
+        console.print(f"[bold green]✓ Switched '{clean_domain}' to PHP ({new_sock}) and reloaded Nginx.[/bold green]")
+    except Exception as e:
+        logger.error(f"Failed to switch PHP for '{clean_domain}': {e}")
+        raise typer.Exit(code=1)

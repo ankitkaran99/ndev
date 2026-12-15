@@ -416,6 +416,48 @@ class CreateVhostModal(ModalScreen[Optional[dict]]):
             self.dismiss(None)
 
 
+class SwitchVhostPhpModal(ModalScreen[Optional[dict]]):
+    """Modal dialog to switch PHP version for an existing virtual host."""
+
+    def __init__(self, domain: str, installed_phps: list[str], current_php: Optional[str] = None) -> None:
+        super().__init__()
+        self.domain = domain
+        self.installed_phps = installed_phps
+        self.current_php = current_php
+
+    def compose(self) -> ComposeResult:
+        php_options = [(f"PHP {v}", v) for v in self.installed_phps]
+        select_kwargs: dict[str, Any] = {
+            "prompt": "No PHP versions installed" if not php_options else "Select PHP Version",
+            "id": "select-switch-vhost-php",
+            "classes": "modal-input",
+        }
+        if php_options:
+            initial = self.current_php if self.current_php in self.installed_phps else php_options[0][1]
+            select_kwargs["value"] = initial
+
+        with Vertical(id="modal-dialog"):
+            yield Label(f"🐘 Switch PHP for {self.domain}", id="modal-title")
+            if self.current_php:
+                yield Label(f"Current target: {self.current_php}", classes="modal-label")
+            yield Label("Select Target PHP Version:", classes="modal-label")
+            yield Select(php_options, **select_kwargs)
+            with Horizontal(id="modal-buttons"):
+                yield Button("Switch PHP", variant="primary", id="btn-modal-switch-php")
+                yield Button("Cancel", variant="default", id="btn-modal-cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn-modal-switch-php":
+            sel_val = self.query_one("#select-switch-vhost-php", Select).value
+            has_sel = sel_val is not None and sel_val != Select.BLANK and sel_val != getattr(Select, "NULL", None)
+            if not has_sel:
+                self.notify("Please select a PHP version.", severity="warning")
+                return
+            self.dismiss({"php": str(sel_val)})
+        else:
+            self.dismiss(None)
+
+
 class ConfirmActionModal(ModalScreen[bool]):
     """Generic confirmation dialog for deletions and uninstalls on Linux."""
 
@@ -631,6 +673,7 @@ class NdevDashboard(App):
                         yield DataTable(id="table-vhosts", cursor_type="row", zebra_stripes=True)
                         with Horizontal(classes="tab-action-bar"):
                             yield Button("＋ Create VHost", id="btn-vhost-create", variant="success")
+                            yield Button("🐘 Switch PHP", id="btn-vhost-switch-php", variant="warning")
                             yield Button("✖ Delete Selected", id="btn-vhost-delete", variant="error")
                             yield Button("🌐 Open in Browser", id="btn-vhost-open", variant="primary")
 
@@ -1229,6 +1272,8 @@ class NdevDashboard(App):
             self.action_upgrade_stack()
         elif btn_id in ["btn-sidebar-create-vhost", "btn-vhost-create"]:
             self.action_create_vhost()
+        elif btn_id == "btn-vhost-switch-php":
+            self.action_switch_vhost_php()
         elif btn_id == "btn-vhost-delete":
             self.action_delete_vhost()
         elif btn_id in ["btn-sidebar-install-php", "btn-php-install"]:
@@ -1397,6 +1442,62 @@ class NdevDashboard(App):
         except Exception as e:
             self.log_message(f"[bold red]✗ Failed to delete virtual host {domain}: {e}[/bold red]")
             self.notify(f"Delete failed: {e}", severity="error")
+
+    def action_switch_vhost_php(self) -> None:
+        """Open modal dialog to switch PHP version for the selected virtual host."""
+        vhost_table = self.query_one("#table-vhosts", DataTable)
+        if vhost_table.cursor_row is None or vhost_table.row_count == 0:
+            self.notify("Please select a virtual host row first.", severity="warning")
+            return
+
+        row_key = vhost_table.coordinate_to_cell_key((vhost_table.cursor_row, 0)).row_key
+        domain = str(row_key.value)
+
+        installed = []
+        if PHP_DIR.exists():
+            installed = sorted([d.name for d in PHP_DIR.iterdir() if d.is_dir()])
+        if not installed:
+            self.notify("No PHP versions installed. Install a PHP version first.", severity="warning")
+            return
+
+        current_php = None
+        try:
+            from ndev.linux.runtime.nginx_helper import get_vhost
+            vh = get_vhost(domain)
+            if vh:
+                current_php = vh.get("php")
+        except Exception:
+            pass
+
+        def _on_modal_result(res: Optional[dict]) -> None:
+            if res and res.get("php"):
+                target_php = res["php"]
+                self.ensure_sudo(
+                    f"Switching PHP for '{domain}' to {target_php}",
+                    lambda pwd: self._switch_vhost_php_worker(domain, target_php, password=pwd)
+                )
+
+        self.push_screen(SwitchVhostPhpModal(domain, installed, current_php=current_php), _on_modal_result)
+
+    @work(exclusive=True)
+    async def _switch_vhost_php_worker(self, domain: str, target_php: str, password: Optional[str] = None) -> None:
+        self.log_message(f"[bold blue]Switching '{domain}' to PHP {target_php}...[/bold blue]")
+        self.notify(f"Switching {domain} to PHP {target_php}...", severity="information")
+
+        def _do() -> str:
+            from ndev.linux.runtime.nginx_helper import switch_vhost_php
+            if not get_fpm_status(target_php).get("running"):
+                start_fpm(target_php)
+            return switch_vhost_php(domain, target_php, password=password)
+
+        try:
+            new_sock = await asyncio.to_thread(_do)
+            self.log_message(f"[bold green]✓ Switched '{domain}' to PHP {target_php} ({new_sock}) and reloaded Nginx.[/bold green]")
+            self.notify(f"{domain} switched to PHP {target_php}!", severity="information")
+            self._refresh_all_data(full_rebuild=True)
+        except Exception as e:
+            self.log_message(f"[bold red]✗ Failed to switch PHP for {domain}: {e}[/bold red]")
+            self.notify(f"Switch PHP failed: {e}", severity="error")
 
     def action_install_php(self) -> None:
         """Open modal dialog to install a new PHP runtime."""

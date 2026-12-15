@@ -793,3 +793,53 @@ def remove_vhost(domain: str, password: Optional[str] = None) -> bool:
     reload_nginx(password=password)
 
     return removed
+
+
+def switch_vhost_php(domain: str, php_version: str, password: Optional[str] = None) -> str:
+    """
+    Switch the PHP-FPM FastCGI target in an existing Nginx virtual host configuration
+    and reload Nginx. Returns the new fastcgi_pass socket/target string.
+    """
+    from ndev.common.utils import resolve_installed_version
+    from ndev.linux.runtime.sockets import get_socket_path, get_legacy_socket_path
+
+    vh = get_vhost(domain)
+    if not vh:
+        raise FileNotFoundError(f"Virtual host '{domain}' not found.")
+
+    conf_path = Path(vh["conf"])
+    content = conf_path.read_text(encoding="utf-8", errors="ignore")
+
+    target = php_version.strip()
+    if target.startswith("/") or ":" in target:
+        fcgi_pass_val = f"unix:{target}" if target.startswith("/") else target
+        display_target = target
+    else:
+        resolved = resolve_installed_version(target)
+        if resolved:
+            sock_path = get_socket_path(resolved)
+        else:
+            sock_path = get_legacy_socket_path(target)
+        fcgi_pass_val = f"unix:{sock_path}"
+        display_target = str(sock_path)
+
+    if re.search(r"fastcgi_pass\s+[^;]+;", content):
+        new_content = re.sub(
+            r"fastcgi_pass\s+[^;]+;",
+            f"fastcgi_pass {fcgi_pass_val};",
+            content,
+        )
+    else:
+        raise ValueError(f"No fastcgi_pass directive found in {conf_path}")
+
+    write_privileged_file(conf_path, new_content, password=password)
+
+    # If sites-enabled has a regular file copy (not a symlink), update it too
+    clean_domain = re.sub(r"^https?://", "", domain.strip().lower()).rstrip("/")
+    for sdir in get_vhost_search_dirs():
+        other_conf = sdir / f"{clean_domain}.conf"
+        if other_conf != conf_path and other_conf.exists() and not other_conf.is_symlink():
+            write_privileged_file(other_conf, new_content, password=password)
+
+    reload_nginx(password=password)
+    return display_target
