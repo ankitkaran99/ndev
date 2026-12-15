@@ -24,13 +24,13 @@
 ## Key Features
 
 - **Multi-Version PHP Environment**:
-  - **Windows**: Zero-compilation prebuilt official binaries from `windows.php.net` (PHP 5.6 – 8.5, Thread-Safe & Non-Thread-Safe, x64/x86).
-  - **Linux**: Sandboxed, unprivileged source compilation with `bubblewrap` and self-healing multiarch library paths (Debian/Ubuntu multiarch and openSUSE `/usr/lib64`).
+  - **Windows**: Zero-compilation prebuilt official binaries from `windows.php.net` (PHP 5.6 – 8.6, Thread-Safe & Non-Thread-Safe, x64/x86).
+  - **Linux**: Sandboxed, unprivileged source compilation with `bubblewrap` and self-healing multiarch library paths (Debian/Ubuntu multiarch and openSUSE `/usr/lib64`), supporting up to **PHP 8.5 & 8.6**.
 - **Process Orchestration & FastCGI / FPM**:
   - **Windows**: Multi-process `php-cgi.exe` FastCGI worker pools load-balanced through Nginx `upstream` blocks.
-  - **Linux**: Native `php-fpm` worker daemons over isolated Unix sockets (`~/.ndev/run/php<ver>.sock`).
+  - **Linux**: Native `php-fpm` worker daemons over per-version isolated Unix sockets (`~/.ndev/run/php-<version>.sock`) with automatic major.minor symlinks (`php84.sock`), allowing patch versions (e.g. `8.4.27` and `8.4.28`) to run independently.
 - **Interactive Asynchronous TUI Dashboard (`ndev ui`)**:
-  - Full-screen real-time terminal UI built with Textual for live monitoring, batch start/stop/restart, on-the-fly CLI PHP version switching, folder-picker virtual host creator, and live log tailing.
+  - Full-screen real-time terminal UI built with Textual for live monitoring, dynamic live PHP release fetching, batch start/stop/restart, on-the-fly CLI & vhost PHP version switching, interactive sudo prompt modals, folder-picker virtual host creator, and live log tailing.
 - **Automated Nginx Virtual Hosts (`ndev vhost`)**:
   - Generates Nginx server blocks with custom FastCGI upstreams, HTTP $\rightarrow$ HTTPS redirects, trusted local SSL certificates, and hosts file mappings.
 - **In-Memory Store (`ndev redis`)**:
@@ -234,8 +234,9 @@ ndev ui
 | `ndev ctl` | Interactive terminal service control menu |
 | `ndev vhost` | Interactive virtual host creation wizard with local SSL |
 | `ndev vhost-list` | List all configured virtual hosts |
+| `ndev vhost-php` | Switch PHP version for an existing virtual host |
 | `ndev vhost-remove` | Remove virtual host and clean up hosts file |
-| `ndev db` | Interactive SQL database management wizard |
+| `ndev db` | Interactive SQL database management wizard (`import`, `export`, `set-root-password`) |
 | `ndev redis` | Manage Redis server or launch interactive `redis-cli` |
 | `ndev mailpit` | Manage local email sandbox (`install`, `start`, `stop`, `launch`, `open`) |
 | `ndev pma` | Manage phpMyAdmin background service (`http://127.0.0.1:8080`) |
@@ -269,8 +270,8 @@ ndev ui
 
 - **Live Status Grid**: Monitor real-time status, PIDs, and active ports for Nginx, MariaDB, Redis, PMA, Mailpit, and PHP worker pools.
 - **One-Click Component Setup & Upgrades**: Install uninstalled services (**Redis**, **PMA**, **Mailpit**, **Nginx**, **MariaDB**, **mkcert**, **Composer**) or upgrade existing components with single-click UI actions.
-- **Interactive Virtual Host Manager**: Create new virtual hosts (`＋ Create VHost`) with automatic local SSL (`mkcert`) and an integrated folder-picker dialog.
-- **PHP Runtime Management**: Install any PHP version (`＋ Install PHP`), uninstall versions (`✖ Uninstall Selected`), or change the active CLI PHP version via dropdown.
+- **Interactive Virtual Host Manager**: Create new virtual hosts (`＋ Create VHost`) with automatic local SSL (`mkcert`), switch PHP versions on existing sites (`🐘 Switch PHP`), and use an integrated folder-picker dialog.
+- **PHP Runtime Management**: Install any PHP version (`＋ Install PHP` with live releases from `php.net` / `windows.php.net`), uninstall versions (`✖ Uninstall Selected`), or change the active CLI PHP version via dropdown.
 - **Batch Actions**: One-click **Start All**, **Stop All**, **Restart All**, and **Reload Nginx** from the persistent sidebar.
 - **Integrated Log Tail Viewer**: Select and inspect live logs for Nginx, MariaDB, Redis, PHP, and Virtual Hosts.
 
@@ -353,6 +354,9 @@ ndev vhost --domain project.local --root /path/to/project --php 8.4 --ssl
 # List all configured virtual hosts
 ndev vhost-list
 
+# Switch PHP version for an existing virtual host
+ndev vhost-php project.local 8.5
+
 # Remove a virtual host (removes Nginx conf and cleans hosts file)
 ndev vhost-remove --domain project.local
 ```
@@ -404,20 +408,24 @@ Manage MySQL/MariaDB databases, users, and web administration:
 > * **Host**: `127.0.0.1` or `localhost`
 > * **Port**: `3306`
 > * **Username**: `root`
-> * **Password**: `root` (Windows) / system auth (Linux)
+> * **Password**: `root` (auto-configured by `ndev setup`, or run `ndev db set-root-password`)
 > * **phpMyAdmin URL**: [http://127.0.0.1:8080](http://127.0.0.1:8080)
 
 ```bash
 # Launch interactive database management wizard
 ndev db
 
+# Configure or reset MariaDB root password (default: root)
+ndev db set-root-password
+
 # Create database and user
 ndev db create-db mydb --owner myuser
 ndev db create-user myuser --new-password secret --grant-db mydb
 
-# Export & import database dumps
-ndev db export-db mydb -o backup.sql
-ndev db import-db mydb backup.sql
+# Export & import database dumps (supports single-db or full multi-db dumps)
+ndev db export mydb -o backup.sql
+ndev db import backup.sql
+ndev db import mydb backup.sql
 
 # Start phpMyAdmin web UI
 ndev start pma
