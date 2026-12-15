@@ -948,67 +948,92 @@ class NdevDashboard(App):
             )
             self._available_logs = logs_dict
 
-            # 1. Update Services Table (Preserving Cursor)
-            svc_table = self.query_one("#table-services", DataTable)
-            saved_svc_row = svc_table.cursor_row
-            svc_table.clear()
-            for svc in services_data:
-                if not svc["installed"]:
-                    status_text = Text("NOT INSTALLED", style="bold yellow")
-                elif svc["running"]:
-                    status_text = Text("RUNNING", style="bold green")
-                else:
-                    status_text = Text("STOPPED", style="bold red")
+            # 1. Update Services Table (Preserving Cursor, only when changed)
+            svc_snapshot = [
+                (svc["key"], svc["installed"], svc["running"], str(svc["pid"]), svc["details"])
+                for svc in services_data
+            ]
+            if full_rebuild or getattr(self, "_last_svc_snapshot", None) != svc_snapshot:
+                self._last_svc_snapshot = svc_snapshot
+                svc_table = self.query_one("#table-services", DataTable)
+                saved_svc_row = svc_table.cursor_row
+                svc_table.clear()
+                for svc in services_data:
+                    if not svc["installed"]:
+                        status_text = Text("NOT INSTALLED", style="bold yellow")
+                    elif svc["running"]:
+                        status_text = Text("RUNNING", style="bold green")
+                    else:
+                        status_text = Text("STOPPED", style="bold red")
 
-                svc_table.add_row(
-                    status_text,
-                    svc["name"],
-                    svc["type"],
-                    str(svc["pid"]),
-                    svc["details"],
-                    key=svc["key"],
-                )
-            if saved_svc_row is not None and saved_svc_row < svc_table.row_count:
-                svc_table.move_cursor(row=saved_svc_row)
+                    svc_table.add_row(
+                        status_text,
+                        svc["name"],
+                        svc["type"],
+                        str(svc["pid"]),
+                        svc["details"],
+                        key=svc["key"],
+                    )
+                if saved_svc_row is not None and saved_svc_row < svc_table.row_count:
+                    svc_table.move_cursor(row=saved_svc_row)
 
-            # 2. Update Virtual Hosts Table (Preserving Cursor)
-            vhost_table = self.query_one("#table-vhosts", DataTable)
-            saved_vh_row = vhost_table.cursor_row
-            vhost_table.clear()
-            for vh in vhosts_data:
-                proto = "https" if vh.get("ssl") else "http"
-                url = f"{proto}://{vh['domain']}"
-                ssl_badge = Text("SSL Enabled", style="bold green") if vh.get("ssl") else Text("Plain HTTP", style="dim")
-                vhost_table.add_row(
-                    vh["domain"],
-                    url,
-                    str(vh.get("php", "-")),
-                    ssl_badge,
-                    str(vh.get("root", "-")),
-                    key=vh["domain"],
-                )
-            if saved_vh_row is not None and saved_vh_row < vhost_table.row_count:
-                vhost_table.move_cursor(row=saved_vh_row)
+            # 2. Update Virtual Hosts Table (Preserving Cursor, only when changed)
+            vh_snapshot = [
+                (vh["domain"], bool(vh.get("ssl")), str(vh.get("php", "-")), str(vh.get("root", "-")))
+                for vh in vhosts_data
+            ]
+            if full_rebuild or getattr(self, "_last_vh_snapshot", None) != vh_snapshot:
+                self._last_vh_snapshot = vh_snapshot
+                vhost_table = self.query_one("#table-vhosts", DataTable)
+                saved_vh_row = vhost_table.cursor_row
+                vhost_table.clear()
+                for vh in vhosts_data:
+                    proto = "https" if vh.get("ssl") else "http"
+                    url = f"{proto}://{vh['domain']}"
+                    ssl_badge = Text("SSL Enabled", style="bold green") if vh.get("ssl") else Text("Plain HTTP", style="dim")
+                    vhost_table.add_row(
+                        vh["domain"],
+                        url,
+                        str(vh.get("php", "-")),
+                        ssl_badge,
+                        str(vh.get("root", "-")),
+                        key=vh["domain"],
+                    )
+                if saved_vh_row is not None and saved_vh_row < vhost_table.row_count:
+                    vhost_table.move_cursor(row=saved_vh_row)
 
-            # 3. Update PHP Table (Preserving Cursor)
-            php_table = self.query_one("#table-php", DataTable)
-            saved_php_row = php_table.cursor_row
-            php_table.clear()
-            for v in installed_phps:
-                is_active = (v == curr_php)
-                cli_badge = Text("ACTIVE", style="bold green") if is_active else Text("Inactive", style="dim")
-                fpm_st = get_fpm_status(v)
-                fpm_badge = Text("RUNNING", style="bold green") if fpm_st.get("running") else Text("STOPPED", style="bold red")
-                php_table.add_row(
-                    v,
-                    cli_badge,
-                    fpm_badge,
-                    str(fpm_st.get("socket", "-")),
-                    str(PHP_DIR / v),
-                    key=v,
-                )
-            if saved_php_row is not None and saved_php_row < php_table.row_count:
-                php_table.move_cursor(row=saved_php_row)
+            # 3. Update PHP Table (Preserving Cursor, reusing services_data FPM status)
+            fpm_by_ver = {
+                svc["key"].split(":", 1)[1]: svc
+                for svc in services_data
+                if svc["key"].startswith("php:")
+            }
+            php_snapshot = [
+                (v, v == curr_php, bool(fpm_by_ver.get(v, {}).get("running")), str(fpm_by_ver.get(v, {}).get("details", "-")))
+                for v in installed_phps
+            ]
+            if full_rebuild or getattr(self, "_last_php_snapshot", None) != php_snapshot:
+                self._last_php_snapshot = php_snapshot
+                php_table = self.query_one("#table-php", DataTable)
+                saved_php_row = php_table.cursor_row
+                php_table.clear()
+                for v in installed_phps:
+                    is_active = (v == curr_php)
+                    cli_badge = Text("ACTIVE", style="bold green") if is_active else Text("Inactive", style="dim")
+                    svc_info = fpm_by_ver.get(v)
+                    is_running = bool(svc_info.get("running")) if svc_info else False
+                    sock_detail = str(svc_info.get("details", "-")).replace("Socket: ", "") if svc_info else "-"
+                    fpm_badge = Text("RUNNING", style="bold green") if is_running else Text("STOPPED", style="bold red")
+                    php_table.add_row(
+                        v,
+                        cli_badge,
+                        fpm_badge,
+                        sock_detail,
+                        str(PHP_DIR / v),
+                        key=v,
+                    )
+                if saved_php_row is not None and saved_php_row < php_table.row_count:
+                    php_table.move_cursor(row=saved_php_row)
 
             # 4. Update Dropdowns if full rebuild requested
             if full_rebuild:
@@ -1364,13 +1389,13 @@ class NdevDashboard(App):
                         domain, cert_path, key_path, password=password
                     )
                 except Exception as e:
-                    logger.warning(f"Could not install SSL certificate into /etc/nginx/ssl: {e}")
+                    self.log_message(f"[yellow]Notice: Could not install SSL certificate into /etc/nginx/ssl: {e}[/yellow]")
 
             ensure_docroot_accessible(Path(root))
             ensure_selinux_httpd_permissions(password=password)
 
-            mm = php_ver.replace(".", "")[:2] if "." in php_ver else php_ver
-            selected_sock = NDEV_DIR / "run" / f"php{mm}.sock"
+            from ndev.linux.runtime.sockets import get_socket_path
+            selected_sock = get_socket_path(php_ver)
 
             tpl = generate_vhost_config(
                 domain=domain,

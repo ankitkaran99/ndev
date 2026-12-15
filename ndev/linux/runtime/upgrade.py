@@ -4,6 +4,7 @@ Manages updates for Nginx, Mailpit, MariaDB, phpMyAdmin, mkcert, and Composer on
 """
 from __future__ import annotations
 
+import os
 import json
 import re
 import shutil

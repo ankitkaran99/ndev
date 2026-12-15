@@ -6,6 +6,7 @@ import shutil
 import typer
 from pathlib import Path
 from rich.console import Console
+from ndev.common.constants import PHP_DIR
 from ndev.common.logger import logger
 from ndev.common.utils import which_binary, resolve_installed_version
 from typing import Optional
