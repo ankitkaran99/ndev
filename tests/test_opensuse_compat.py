@@ -318,6 +318,8 @@ class TestNginxHelper(unittest.TestCase):
     fastcgi_pass unix:/home/user/.ndev/run/php84.sock;
 }"""
         conf_file.write_text(conf_content)
+        bridge_file = conf_dir / "ndev_sites_enabled.conf"
+        bridge_file.write_text("# Managed by ndev\ninclude /etc/nginx/sites-enabled/*;\n")
 
         with patch("ndev.linux.runtime.nginx_helper.get_vhost_search_dirs", return_value=[conf_dir]):
             vhosts = nginx_helper.list_vhosts()

@@ -719,12 +719,14 @@ def list_vhosts() -> List[Dict[str, Any]]:
     seen_domains = set()
     for sdir in get_vhost_search_dirs():
         for conf in sorted(sdir.glob("*.conf")):
-            if conf.name.startswith("_"):
+            if conf.name.startswith("_") or conf.name == "ndev_sites_enabled.conf":
                 continue
             try:
                 content = conf.read_text(encoding="utf-8", errors="ignore")
                 sn_match = re.search(r"server_name\s+([^;]+);", content)
-                domain = sn_match.group(1).split()[0] if sn_match else conf.stem
+                if not sn_match:
+                    continue
+                domain = sn_match.group(1).split()[0]
                 if domain == "_" or domain in seen_domains:
                     continue
                 seen_domains.add(domain)
