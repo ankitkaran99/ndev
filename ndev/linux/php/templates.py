@@ -54,8 +54,8 @@ date.timezone = UTC
 """
 
 PHP_FPM_CONF_TEMPLATE = """[global]
-pid = {{ run_dir }}/php-fpm-{{ major_minor }}.pid
-error_log = {{ logs_dir }}/php-fpm-{{ major_minor }}.log
+pid = {{ run_dir }}/php-fpm-{{ version }}.pid
+error_log = {{ logs_dir }}/php-fpm-{{ version }}.log
 log_level = notice
 include = {{ prefix }}/etc/php-fpm.d/*.conf
 """
@@ -63,7 +63,7 @@ include = {{ prefix }}/etc/php-fpm.d/*.conf
 WWW_CONF_TEMPLATE = """[www]
 user = {{ user }}
 group = {{ group }}
-listen = {{ run_dir }}/php{{ major_minor }}.sock
+listen = {{ run_dir }}/php-{{ version }}.sock
 listen.owner = {{ user }}
 listen.group = {{ group }}
 listen.mode = 0666

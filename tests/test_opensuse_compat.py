@@ -386,6 +386,14 @@ class TestSocketsAndProcess(unittest.TestCase):
         self.assertEqual(sockets.get_major_minor("8"), "8")
         self.assertEqual(sockets.get_major_minor("nginx"), "nginx")
 
+    def test_versioned_socket_and_pid_paths(self):
+        self.assertNotEqual(sockets.get_pid_path("8.4.27"), sockets.get_pid_path("8.4.28"))
+        self.assertNotEqual(sockets.get_socket_path("8.4.27"), sockets.get_socket_path("8.4.28"))
+        self.assertEqual(sockets.get_pid_path("8.4.27").name, "php-fpm-8.4.27.pid")
+        self.assertEqual(sockets.get_socket_path("8.4.27").name, "php-8.4.27.sock")
+        self.assertEqual(sockets.get_legacy_socket_path("8.4.27").name, "php84.sock")
+        self.assertEqual(sockets.get_legacy_socket_path("8.4.28").name, "php84.sock")
+
     def test_is_pid_running_permission_error(self):
         with patch("os.kill") as mock_kill:
             mock_kill.side_effect = PermissionError("Operation not permitted")
