@@ -32,19 +32,22 @@ def apply_patches(version: str, build_dir: Path):
     """Apply patches for a specific PHP version from the patches directory."""
     major_minor = ".".join(version.split(".")[:2])
     
-    project_root = Path(__file__).resolve().parents[2]
+    pkg_root = Path(__file__).resolve().parents[2]
+    repo_root = Path(__file__).resolve().parents[3]
     patches_dirs = [
-        project_root / "patches" / version,
-        project_root / "patches" / major_minor,
+        pkg_root / "patches" / version,
+        pkg_root / "patches" / major_minor,
+        repo_root / "patches" / version,
+        repo_root / "patches" / major_minor,
     ]
     
     import subprocess
     
     applied_any = False
+    seen = set()
     for patch_dir in patches_dirs:
         if patch_dir.exists() and patch_dir.is_dir():
             patch_files = sorted(patch_dir.glob("*.patch")) + sorted(patch_dir.glob("*.diff"))
-            seen = set()
             for patch_file in patch_files:
                 if patch_file.name in seen:
                     continue
@@ -71,10 +74,13 @@ def load_compat_args(version: str) -> str:
     """Load compatibility compiler flags from the args directory for the given version."""
     major_minor = ".".join(version.split(".")[:2])
     
-    project_root = Path(__file__).resolve().parents[2]
+    pkg_root = Path(__file__).resolve().parents[2]
+    repo_root = Path(__file__).resolve().parents[3]
     args_files = [
-        project_root / "args" / f"{version}.txt",
-        project_root / "args" / f"{major_minor}.txt",
+        pkg_root / "args" / f"{version}.txt",
+        pkg_root / "args" / f"{major_minor}.txt",
+        repo_root / "args" / f"{version}.txt",
+        repo_root / "args" / f"{major_minor}.txt",
     ]
     
     for args_file in args_files:
@@ -165,11 +171,22 @@ def build_php(version: str, archive_path: Path, show_logs: bool = False) -> Path
     env["LIBXML_CFLAGS"] = f"-I/usr/local/include/libxml2 -I/usr/include/libxml2 {inc_dirs}"
     env["LIBXML_LIBS"] = f"{lib_dirs} -lxml2"
 
+    try:
+        from packaging.version import parse as parse_version
+        is_legacy_c = parse_version(version) < parse_version("8.2")
+    except Exception:
+        is_legacy_c = version.startswith(("5.", "7.", "8.0", "8.1"))
+
+    if is_legacy_c:
+        legacy_cflags = " -std=gnu17 -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=implicit-int -Wno-error=return-mismatch"
+        env["CFLAGS"] = (env.get("CFLAGS", "") + legacy_cflags).strip()
+        env["CXXFLAGS"] = (env.get("CXXFLAGS", "") + " -std=c++17").strip()
+
     compat_flags = load_compat_args(version)
     if compat_flags:
         logger.info(f"Applying compatibility flags from args file for PHP {version}...")
-        env["CFLAGS"] = env.get("CFLAGS", "") + compat_flags
-        env["CXXFLAGS"] = env.get("CXXFLAGS", "") + compat_flags
+        env["CFLAGS"] = (env.get("CFLAGS", "") + compat_flags).strip()
+        env["CXXFLAGS"] = (env.get("CXXFLAGS", "") + compat_flags).strip()
 
     if not show_logs:
         logger.info(f"[yellow]Compiling PHP {version}...[/yellow]")
@@ -177,6 +194,13 @@ def build_php(version: str, archive_path: Path, show_logs: bool = False) -> Path
         logger.info("Configuring PHP within sandbox...")
     sandbox = SandboxManager()
     sandbox.run(configure_args, cwd=build_dir, env=env, show_logs=show_logs)
+
+    if is_legacy_c:
+        makefile = build_dir / "Makefile"
+        if makefile.exists():
+            mk_text = makefile.read_text(encoding="utf-8", errors="ignore")
+            if "-std=c++11" in mk_text:
+                makefile.write_text(mk_text.replace("-std=c++11", "-std=c++17"), encoding="utf-8")
     
     cores = os.cpu_count() or 2
     if show_logs:

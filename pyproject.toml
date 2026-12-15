@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ndev-stack"
-version = "0.3.27"
+version = "0.3.28"
 description = "Cross-platform developer stack manager for PHP, FastCGI/PHP-FPM, MariaDB, Redis, PostgreSQL, MongoDB, Nginx, SSL, and Mailpit on Linux and Windows"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -41,5 +41,6 @@ where = ["."]
 include = ["ndev*"]
 
 [tool.setuptools.package-data]
-"*" = ["*.tmpl", "*.conf", "*.json", "*.ini", "*.php", "*.md", "*.exe"]
+"*" = ["*.tmpl", "*.conf", "*.json", "*.ini", "*.php", "*.md", "*.exe", "*.patch", "*.diff", "*.txt"]
+"ndev" = ["patches/*/*.patch", "patches/*/*.diff", "args/*.txt"]
 
